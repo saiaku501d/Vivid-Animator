@@ -10,7 +10,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from ..core.catalog import CatalogCache
 from ..core.exporting import export_animation, export_file_name, safe_file_names
-from ..core.formats import ExportError
+from ..core.formats import ExportError, exporter_for
 from ..core.model import FULL_SIZE, Project, Trimming
 from ..core.rendering import Cancelled, ImageCache
 from .background import BackgroundRunner
@@ -127,6 +127,8 @@ class ExportService(QObject):
             else:
                 saved += 1
                 self.message.emit(f"✅ Збережено: {path}")
+                if next_step := exporter_for(path).next_step:
+                    self.message.emit(f"ℹ️ {next_step}")
             self.progress.emit(index, len(animations))
         return saved, len(animations) - saved
 

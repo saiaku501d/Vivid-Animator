@@ -437,10 +437,12 @@ def test_video_asks_for_a_background(app, save_dialog, monkeypatch):
 
     monkeypatch.setattr(QColorDialog, "getColor", choose)
     app.add_ready_animation()
+    messages = []
+    app.exporter.message.connect(messages.append)
     save_dialog.path = app.data_dir / "відео.mp4"
     app.click("Зберегти як")
     wait_until(lambda: not app.exporter.is_running)
-    assert save_dialog.path.exists()
+    assert save_dialog.path.exists() and not any("@Stickers" in message for message in messages)
 
     save_dialog.path = app.data_dir / "друге.mp4"
     app.click("Зберегти як")
@@ -452,6 +454,7 @@ def test_video_asks_for_a_background(app, save_dialog, monkeypatch):
     app.click("Зберегти як")
     wait_until(lambda: not app.exporter.is_running)
     assert save_dialog.path.exists() and len(asked) == 2
+    assert any("@Stickers" in message for message in messages)  # що робити з файлом далі
 
     app.workspace.update_animation(single_frame=True)  # один кадр – це вже не відео
     save_dialog.path = ""

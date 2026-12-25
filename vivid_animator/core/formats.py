@@ -29,6 +29,7 @@ class Exporter(Protocol):
     key: str  # значення `Animation.export_format`
     extension: str
     title: str
+    next_step: str  # що зробити з файлом далі, якщо це не очевидно
     has_stills: bool  # чи можна зберегти окремий кадр
     transparent: bool  # якщо ні, отримує кадри вже на тлі й з парними сторонами
 
@@ -43,6 +44,7 @@ class WebpExporter:
     key = "webp"
     extension = "webp"
     title = "WebP"
+    next_step = ""
     has_stills = True
     transparent = True
 
@@ -67,6 +69,7 @@ class GifExporter:
     key = "gif"
     extension = "gif"
     title = "GIF"
+    next_step = ""
     has_stills = True
     transparent = True
 
@@ -95,6 +98,7 @@ class Mp4Exporter:
     key = "mp4"
     extension = "mp4"
     title = "MP4 для Telegram, без прозорості"
+    next_step = ""
     has_stills = False
     transparent = False
 
@@ -123,7 +127,12 @@ class StickerExporter:
 
     key = "sticker"
     extension = "webm"
-    title = "Рухома наліпка Telegram, прозора"
+    title = "Наліпка Telegram для бота @Stickers, прозора"
+    # Надісланий просто в чат файл Telegram показує як звичайне відео.
+    next_step = (
+        "Наліпкою файл зробить бот @Stickers: надішліть йому /newvideo, "
+        "а потім цей файл саме як файл, а не як відео."
+    )
     has_stills = False
     transparent = True
 
