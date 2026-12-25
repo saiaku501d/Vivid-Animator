@@ -9,7 +9,8 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from ..core.catalog import CatalogCache
-from ..core.exporting import ExportError, export_animation, export_file_name, safe_file_names
+from ..core.exporting import export_animation, export_file_name, safe_file_names
+from ..core.formats import ExportError
 from ..core.model import FULL_SIZE, Project, Trimming
 from ..core.rendering import Cancelled, ImageCache
 from .background import BackgroundRunner

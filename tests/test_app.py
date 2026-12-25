@@ -448,6 +448,11 @@ def test_video_asks_for_a_background(app, save_dialog, monkeypatch):
     assert not app.exporter.is_running and not save_dialog.path.exists()
     assert save_dialog.suggested.name == "hero.mp4"
 
+    save_dialog.path = app.data_dir / "наліпка.webm"  # прозора, тож тло не потрібне
+    app.click("Зберегти як")
+    wait_until(lambda: not app.exporter.is_running)
+    assert save_dialog.path.exists() and len(asked) == 2
+
     app.workspace.update_animation(single_frame=True)  # один кадр – це вже не відео
     save_dialog.path = ""
     app.click("Зберегти як")

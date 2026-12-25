@@ -16,7 +16,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.exporting import EXPORTERS, export_file_name, exporter_for, safe_file_names
+from ..core.exporting import export_file_name, safe_file_names
+from ..core.formats import EXPORTERS, exporter_for
 from ..core.model import FULL_SIZE, Trimming
 from ..services.export import ExportService
 from ..services.workspace import Workspace
@@ -137,7 +138,7 @@ class ExportBar(QWidget):
         types = {
             exporter.extension: exporter.title
             for exporter in EXPORTERS.values()
-            if not (exporter.is_video and animation.single_frame)
+            if exporter.has_stills or not animation.single_frame
         }
         suggested = self._last_folder / file_name
         if self._last_extension in types:
@@ -145,9 +146,9 @@ class ExportBar(QWidget):
         target = ask_save_path(self, suggested, types)
         if target is None:
             return
-        if exporter_for(target).is_video:
+        if not exporter_for(target).transparent:
             color = QColorDialog.getColor(
-                QColor(self._background), self, "Колір тла: у відео немає прозорості"
+                QColor(self._background), self, "Колір тла: у цьому форматі немає прозорості"
             )
             if not color.isValid():
                 return
