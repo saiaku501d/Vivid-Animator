@@ -1,0 +1,84 @@
+"""Параметри вибраної анімації: тривалість, кадри, формат."""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import QSignalBlocker
+from PyQt6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox
+
+from ..core.timeline import detected_frame_count
+from ..services.workspace import Workspace
+
+
+class AnimationSettingsPanel(QGroupBox):
+    def __init__(self, workspace: Workspace):
+        super().__init__("Параметри анімації")
+        self._workspace = workspace
+        update = workspace.update_animation
+
+        self._duration = _spin(10, 5000)
+        self._duration.setSuffix(" мс")
+        self._duration.valueChanged.connect(lambda value: update(duration_ms=value))
+
+        self._frames = _spin(1, 1000)
+        self._frames.valueChanged.connect(lambda value: update(frames_count=value))
+        self._detected = QLabel()
+        self._detected.setStyleSheet("color: gray; font-style: italic;")
+
+        self._single = QCheckBox("Режим одного кадру")
+        self._single.toggled.connect(lambda on: update(single_frame=on))
+        self._target = _spin(0, 0)
+        self._target.setPrefix("Кадр: ")
+        self._target.valueChanged.connect(lambda value: update(target_frame=value))
+
+        self._gif = QCheckBox("Експортувати у .GIF (замість .webp)")
+        self._gif.toggled.connect(lambda on: update(export_format="gif" if on else "webp"))
+
+        frames_row = QHBoxLayout()
+        frames_row.addWidget(self._frames)
+        frames_row.addWidget(self._detected)
+        frames_row.addStretch()
+
+        form = QFormLayout(self)
+        form.addRow("Тривалість кадру:", self._duration)
+        form.addRow("Кількість кадрів:", frames_row)
+        form.addRow(self._single, self._target)
+        form.addRow("", self._gif)
+        workspace.changed.connect(self.refresh)
+
+    def refresh(self) -> None:
+        animation = self._workspace.animation
+        self.setEnabled(animation is not None)
+        if animation is None:
+            self._detected.clear()
+            return
+
+        with QSignalBlocker(self._target):
+            self._target.setMaximum(max(0, animation.frames_count - 1))
+        _show_value(self._duration, animation.duration_ms)
+        _show_value(self._frames, animation.frames_count)
+        _show_value(self._target, animation.target_frame)
+        self._target.setEnabled(animation.single_frame)
+        for box, checked in (
+            (self._single, animation.single_frame),
+            (self._gif, animation.export_format == "gif"),
+        ):
+            with QSignalBlocker(box):
+                box.setChecked(checked)
+
+        catalog = self._workspace.catalog
+        found = detected_frame_count(animation, catalog) if catalog else "…"
+        self._detected.setText(f"(Знайдено кадрів: {found})")
+
+
+def _spin(minimum: int, maximum: int) -> QSpinBox:
+    spin = QSpinBox()
+    spin.setRange(minimum, maximum)
+    # Під час набору "120" не застосовувати проміжні "1" та "12".
+    spin.setKeyboardTracking(False)
+    return spin
+
+
+def _show_value(spin: QSpinBox, value: int) -> None:
+    if spin.value() != value:  # не чіпати поле, у якому саме набирають текст
+        with QSignalBlocker(spin):
+            spin.setValue(value)

@@ -1,0 +1,159 @@
+"""Склейка шарів у готові кадри. Єдина реалізація для прев'ю та експорту."""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from PIL import Image
+
+from .catalog import SpriteCatalog
+from .timeline import RenderLayer, source_file
+
+Size = tuple[int, int]
+_HIGHLIGHT_COLOR = (255, 50, 50)
+_HIGHLIGHT_STRENGTH = 0.6
+# Pillow повідомляє про пошкоджені файли різними типами винятків.
+_READ_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
+
+
+class Cancelled(Exception):
+    """Роботу скасовано, результат більше не потрібен."""
+
+
+class ImageCache:
+    """Розкодовані PNG в пам'яті. Витісняє найдавніші, потокобезпечний.
+
+    До ключа входять час зміни й розмір файлу, тому перемальований спрайт
+    буде прочитано заново. Повернуті зображення спільні – змінювати їх не можна.
+    """
+
+    def __init__(self, max_bytes: int = 512 * 1024 * 1024):
+        self._max_bytes = max_bytes
+        self._used_bytes = 0
+        self._images: OrderedDict[tuple, Image.Image] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def load(self, path: Path) -> Image.Image:
+        key = self._key(path)
+        with self._lock:
+            if key in self._images:
+                self._images.move_to_end(key)
+                return self._images[key]
+        with Image.open(path) as file:
+            image = file.convert("RGBA")
+        with self._lock:
+            if key not in self._images:
+                self._images[key] = image
+                self._used_bytes += _byte_size(image)
+            while self._used_bytes > self._max_bytes and len(self._images) > 1:
+                _, evicted = self._images.popitem(last=False)
+                self._used_bytes -= _byte_size(evicted)
+        return image
+
+    def size(self, path: Path) -> Size:
+        """Розмір без розкодування всього файлу."""
+        key = self._key(path)
+        with self._lock:
+            if key in self._images:
+                return self._images[key].size
+        with Image.open(path) as file:
+            return file.size
+
+    @staticmethod
+    def _key(path: Path) -> tuple:
+        stat = path.stat()
+        return path, stat.st_mtime_ns, stat.st_size
+
+
+def render_frames(
+    layers: Sequence[RenderLayer],
+    frames: Sequence[int],
+    catalog: SpriteCatalog,
+    cache: ImageCache,
+    *,
+    highlight_key: str | None = None,
+    is_cancelled: Callable[[], bool] = lambda: False,
+    on_warning: Callable[[str], None] = lambda text: None,
+) -> list[Image.Image | None]:
+    """Малює кадри `frames`. Кадр, на якому нічого не видно, повертається як None.
+
+    Полотно спільне для всіх кадрів і вміщує найбільший шар. Шари вирівнюються
+    по центру нижнього краю, а зміщення відраховується від цього положення.
+    """
+    broken: set[Path] = set()
+
+    def report_broken(path: Path, error: Exception) -> None:
+        if path not in broken:
+            broken.add(path)
+            on_warning(f"⚠️ Не вдалося прочитати {path.name}: {error}")
+
+    width = height = 0
+    plan: list[list[tuple[RenderLayer, Path]]] = []
+    for frame in frames:
+        sources = []
+        for layer in layers:
+            path = source_file(layer, frame, catalog)
+            if path is None or path in broken:
+                continue
+            try:
+                layer_width, layer_height = cache.size(path)
+            except _READ_ERRORS as error:
+                report_broken(path, error)
+                continue
+            width, height = max(width, layer_width), max(height, layer_height)
+            sources.append((layer, path))
+        plan.append(sources)
+        if is_cancelled():
+            raise Cancelled
+
+    result: list[Image.Image | None] = []
+    for sources in plan:
+        canvas = None
+        for layer, path in sources:
+            if is_cancelled():
+                raise Cancelled
+            if path in broken:
+                continue
+            try:
+                image = cache.load(path)
+            except _READ_ERRORS as error:
+                report_broken(path, error)
+                continue
+            if canvas is None:
+                canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            image = _prepare(image, layer, highlighted=layer.key == highlight_key)
+            x = (width - image.width) // 2 + layer.settings.offset_x
+            y = height - image.height + layer.settings.offset_y
+            _composite(canvas, image, x, y)
+        result.append(canvas)
+    return result
+
+
+def _prepare(image: Image.Image, layer: RenderLayer, *, highlighted: bool) -> Image.Image:
+    opacity = layer.settings.opacity
+    if opacity < 100:
+        alpha = image.getchannel("A").point(lambda value: int(value * (opacity / 100.0)))
+        image = image.copy()
+        image.putalpha(alpha)
+    if layer.settings.mirrored:
+        image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if highlighted:
+        tint = Image.new("RGB", image.size, _HIGHLIGHT_COLOR)
+        tint.putalpha(image.getchannel("A"))
+        image = Image.blend(image, tint, _HIGHLIGHT_STRENGTH)
+    return image
+
+
+def _composite(canvas: Image.Image, image: Image.Image, x: int, y: int) -> None:
+    """Накладає `image`, обрізаючи те, що виходить за межі полотна."""
+    left, top = max(0, -x), max(0, -y)
+    right, bottom = min(image.width, canvas.width - x), min(image.height, canvas.height - y)
+    if left < right and top < bottom:
+        canvas.alpha_composite(image, (x + left, y + top), (left, top, right, bottom))
+
+
+def _byte_size(image: Image.Image) -> int:
+    return image.width * image.height * 4

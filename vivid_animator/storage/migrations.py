@@ -1,0 +1,132 @@
+"""Оновлення баз старих версій до поточного формату.
+
+Щоб змінити формат: збільште `SCHEMA_VERSION`, напишіть функцію переходу з
+попередньої версії й додайте її в `_MIGRATIONS`. Старі функції не змінюйте.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+Raw = dict[str, Any]
+
+SCHEMA_VERSION = 2
+
+
+class UnsupportedSchemaError(Exception):
+    pass
+
+
+def schema_version(raw: Raw) -> int:
+    return raw.get("schema_version", 1)
+
+
+def migrate(raw: Raw) -> Raw:
+    version = schema_version(raw)
+    if version > SCHEMA_VERSION:
+        raise UnsupportedSchemaError(
+            f"Базу створено новішою версією програми (формат {version}, "
+            f"підтримується до {SCHEMA_VERSION})."
+        )
+    while version < SCHEMA_VERSION:
+        raw = _MIGRATIONS[version](raw)
+        version = schema_version(raw)
+    return raw
+
+
+def _from_1_to_2(old: Raw) -> Raw:
+    """Формат першої програми (один файл `app.py`) → формат зі сталими id версій.
+
+    У старій базі кожен шар містив копію налаштувань об'єкта. Тепер шар
+    зберігає лише те, чим відрізняється, тож однакові значення відкидаються.
+    """
+    default_profile = "Дефолтний"
+    base_rule = "[БАЗА]"
+    setting_names = (
+        "mirrored", "freeze_last", "start_frame", "end_frame",
+        "frame_range", "offset_x", "offset_y", "opacity",
+    )  # fmt: skip
+    defaults = dict(zip(setting_names, (False, False, 0, 0, "", 0, 0, 100), strict=True))
+
+    folders = old.get("folders")
+    if folders is None:  # найперший варіант бази знав лише одну папку
+        game_folder = old.get("game_folder", "")
+        folders = [{"name": "Базова версія", "path": game_folder}] if game_folder else []
+
+    def version_id(index: int) -> str | None:
+        return f"v{index + 1}" if 0 <= index < len(folders) else None
+
+    current_index = old.get("current_folder_idx", 0)
+    if version_id(current_index) is None:
+        current_index = 0
+
+    profiles = [p for p in old.get("profiles", []) if p and p.strip()] or [default_profile]
+    current_profile = old.get("current_profile")
+    if current_profile not in profiles:
+        current_profile = profiles[0]
+
+    def convert_layer(layer: Raw, inherited: Raw, color: str) -> Raw:
+        return {
+            "key": layer["key"],
+            "name": layer.get("name", layer["key"]),
+            "color": layer.get("color", color),
+            "enabled": layer.get("enabled", True),
+            "overrides": {
+                name: layer[name]
+                for name in setting_names
+                if name in layer and layer[name] != inherited[name]
+            },
+        }
+
+    def convert_object(obj: Raw) -> Raw:
+        settings = {name: obj.get(name, defaults[name]) for name in setting_names}
+        color = obj.get("color", "#FFFFFF")
+        return {
+            "name": obj["name"],
+            "pattern": obj["pattern"],
+            "exclusions": obj.get("exclusions", ""),
+            "color": color,
+            "enabled": obj.get("enabled", True),
+            "allow_duplicates": obj.get("allow_duplicates", False),
+            "settings": settings,
+            "layers": [convert_layer(lyr, settings, color) for lyr in obj.get("layers", [])],
+        }
+
+    def convert_animation(anim: Raw) -> Raw:
+        profile = anim.get("profile", "")
+        return {
+            # Анімації з неіснуючим профілем стара програма не показувала ніде.
+            "profile": profile if profile in profiles else profiles[0],
+            "version_id": version_id(anim.get("folder_idx", current_index)),
+            "duration_ms": anim.get("duration_ms", 100),
+            "frames_count": anim.get("frames_count", 1),
+            "single_frame": anim.get("single_frame", False),
+            "target_frame": anim.get("target_frame", 0),
+            "export_format": "gif" if anim.get("export_gif", False) else "webp",
+            "objects": [convert_object(obj) for obj in anim.get("objects", [])],
+        }
+
+    rules = [
+        {"text": rule, "visible": True} if isinstance(rule, str) else rule
+        for rule in old.get("sorting_rules", [])
+    ]
+    if not any(rule.get("text") == base_rule for rule in rules):
+        rules.append({"text": base_rule, "visible": True})
+
+    return {
+        "schema_version": 2,
+        "versions": [
+            {"id": version_id(i), "name": f["name"], "path": f["path"]}
+            for i, f in enumerate(folders)
+        ],
+        "profiles": profiles,
+        "naming_rules": old.get("naming_rules", {}),
+        "sorting_rules": rules,
+        "animations": {
+            name: convert_animation(anim) for name, anim in old.get("animations", {}).items()
+        },
+        "session": {"profile": current_profile, "version_id": version_id(current_index)},
+    }
+
+
+_MIGRATIONS = {1: _from_1_to_2}

@@ -1,11 +1,15 @@
 /animations/
 /animations_export/
-/animations_db*.json
+/animations_backups/
+/animations_db*
 
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
 
 .env
 .claude/settings.local.json

@@ -1,0 +1,115 @@
+"""Фоновий експорт однієї або кількох анімацій."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Mapping
+from pathlib import Path
+
+from PyQt6.QtCore import QObject, pyqtSignal
+
+from ..core.catalog import CatalogCache
+from ..core.exporting import ExportError, export_animation, safe_file_names
+from ..core.model import Animation, Project
+from ..core.rendering import Cancelled, ImageCache
+from .background import BackgroundRunner
+
+EXPORT_DIR_NAME = "animations_export"
+
+
+class ExportService(QObject):
+    running_changed = pyqtSignal(bool)
+    progress = pyqtSignal(int, int)  # готово, всього
+    message = pyqtSignal(str)
+
+    def __init__(
+        self,
+        runner: BackgroundRunner,
+        catalogs: CatalogCache,
+        cache: ImageCache,
+        output_dir: Path,
+        parent: QObject | None = None,
+    ):
+        super().__init__(parent)
+        self._runner = runner
+        self._catalogs = catalogs
+        self._cache = cache
+        self._output_dir = output_dir
+        self._cancel = threading.Event()
+        self.is_running = False
+
+    def start(
+        self, project: Project, animations: Mapping[str, Animation], *, allow_still: bool
+    ) -> None:
+        """Експортує `animations`.
+
+        `allow_still` – чи зважати на «Режим одного кадру». Масовий експорт
+        завжди зберігає анімації повністю.
+        """
+        if self.is_running or not animations:
+            return
+        self._cancel = threading.Event()
+        self._set_running(True)
+        self.progress.emit(0, len(animations))
+        self._runner.submit(
+            lambda: self._export_all(project, dict(animations), allow_still, self._cancel),
+            on_done=self._on_done,
+            on_error=self._on_error,
+        )
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def _export_all(
+        self,
+        project: Project,
+        animations: dict[str, Animation],
+        allow_still: bool,
+        cancel: threading.Event,
+    ) -> tuple[int, int]:
+        """Працює у фоновому потоці. Повертає (збережено, пропущено)."""
+        self._output_dir.mkdir(parents=True, exist_ok=True)
+        saved = 0
+        for index, (name, file_name) in enumerate(safe_file_names(list(animations)).items(), 1):
+            animation = animations[name]
+            try:
+                version = project.version(animation.version_id)
+                if version is None:
+                    raise ExportError("не вибрано версію гри")
+                path = export_animation(
+                    animation,
+                    self._output_dir / file_name,
+                    self._catalogs.get_or_scan(version.path),
+                    self._cache,
+                    still=allow_still and animation.single_frame,
+                    is_cancelled=cancel.is_set,
+                    on_warning=lambda text, name=name: self.message.emit(f"{text} [{name}]"),
+                )
+            except Cancelled:
+                raise
+            except ExportError as error:
+                self.message.emit(f"❌ Пропущено {name}: {error}")
+            except Exception as error:  # збій однієї анімації не має зривати решту
+                self.message.emit(f"🛑 Помилка збереження {name}: {error}")
+            else:
+                saved += 1
+                self.message.emit(f"✅ Збережено: {path}")
+            self.progress.emit(index, len(animations))
+        return saved, len(animations) - saved
+
+    def _on_done(self, result: tuple[int, int]) -> None:
+        saved, skipped = result
+        summary = f"--- Експорт завершено: збережено {saved}"
+        self.message.emit(f"{summary}, пропущено {skipped} ---" if skipped else f"{summary} ---")
+        self._set_running(False)
+
+    def _on_error(self, error: BaseException) -> None:
+        if isinstance(error, Cancelled):
+            self.message.emit("⚠️ Експорт скасовано.")
+        else:
+            self.message.emit(f"❌ Експорт не вдався: {error}")
+        self._set_running(False)
+
+    def _set_running(self, running: bool) -> None:
+        self.is_running = running
+        self.running_changed.emit(running)
