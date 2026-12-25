@@ -111,6 +111,7 @@ class Animation:
     target_frame: int = 0
     export_format: str = DEFAULT_EXPORT_FORMAT
     objects: tuple[SpriteObject, ...] = ()
+    tags: frozenset[str] = frozenset()  # лише призначені вручну; усі – `Project.tags_of`
 
     @property
     def is_main(self) -> bool:
@@ -146,8 +147,14 @@ class Project:
     folders: frozenset[Location] = frozenset()  # усі папки, зокрема порожні
     animations: Mapping[str, Animation] = field(default_factory=dict)  # за сталим id
     name_separator: str = DEFAULT_NAME_SEPARATOR  # з'єднує папки й назву в повну назву
+    tags: frozenset[str] = frozenset()  # усі теґи, зокрема ніде не вжиті
     naming_rules: Mapping[str, str] = field(default_factory=dict)
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
+
+    @property
+    def locations(self) -> frozenset[Location]:
+        """Усі папки разом з коренями профілів."""
+        return self.folders | {Location(profile) for profile in self.profiles}
 
     def version(self, version_id: str | None) -> GameVersion | None:
         return next((v for v in self.versions if v.id == version_id), None)
@@ -156,6 +163,19 @@ class Project:
         """Назва разом з папками. Унікальна в проєкті; з неї складається ім'я файлу."""
         path = animation.location.path
         return self.name_separator.join(path if animation.is_main else (*path, animation.name))
+
+    def name_parts(self, animation: Animation) -> list[str]:
+        """Непорожні частини повної назви: "А.Б.В" → А, Б, В."""
+        parts = self.full_name(animation).split(self.name_separator)
+        return [part.strip() for part in parts if part.strip()]
+
+    def tags_of(self, animation: Animation) -> frozenset[str]:
+        """Теґи, призначені вручну, і ті, що збігаються з частиною повної назви.
+
+        Тому новий теґ одразу охоплює всі анімації, у назві яких він уже є.
+        """
+        parts = {part.casefold() for part in self.name_parts(animation)}
+        return animation.tags | {tag for tag in self.tags if tag.casefold() in parts}
 
     def animations_in(self, location: Location) -> list[str]:
         """Id анімацій у папці та всіх вкладених, за абеткою повних назв."""

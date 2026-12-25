@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QSpinBox,
     QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -111,11 +110,7 @@ class DistributeDialog(QDialog):
         self._summary.setText(text)
         self._ok.setEnabled(bool(moved or removed))
 
-        for profile in [self.profile] if self.profile else after.profiles:
-            rows, _ = build_items(after, profile)
-            parent = QTreeWidgetItem([f"👤 {profile}"])
-            parent.addChildren(rows)
-            self._preview.addTopLevelItem(parent)
-            parent.setExpanded(True)
-            for row in rows:
-                row.setExpanded(True)
+        profiles = [self.profile] if self.profile else after.profiles
+        rows, _ = build_items(after, profiles, with_profiles=True)
+        self._preview.addTopLevelItems(rows)
+        self._preview.expandToDepth(1)

@@ -5,6 +5,7 @@ import pytest
 
 from vivid_animator.core import edits
 from vivid_animator.core.edits import EditError, Items, NodePath
+from vivid_animator.core.filtering import AnimationFilter, NamePart, possible_tags, tag_usage
 from vivid_animator.core.model import (
     Animation,
     GameVersion,
@@ -280,6 +281,91 @@ def test_distribute_within_one_profile_and_with_other_separator():
     assert again.full_name(again.animations["1"]) == "в_г"
     with pytest.raises(EditError):
         edits.distribute_by_name(project, "")
+
+
+# --- Теґи ---
+
+
+def tagged(project):
+    return {project.full_name(a): sorted(project.tags_of(a)) for a in project.animations.values()}
+
+
+def test_tag_covers_every_animation_with_it_in_the_name():
+    project = project_with(
+        animation("Аой.Сайомі.Сон"),
+        animation("Танець", "Сайомі", profile="q"),
+        animation("Сайомі", "Сайомі"),
+        animation("Гурт.сайомі "),
+        animation("Сайомісон"),
+    )
+    project = edits.add_tags(project, ["Сайомі", "Аой"])
+    assert tagged(project) == {
+        "Аой.Сайомі.Сон": ["Аой", "Сайомі"],
+        "Сайомі.Танець": ["Сайомі"],
+        "Сайомі": ["Сайомі"],
+        "Гурт.сайомі ": ["Сайомі"],
+        "Сайомісон": [],
+    }
+    project = edits.add_animation(project, "new", animation("Аой.Ліс"))
+    assert project.tags_of(project.animations["new"]) == {"Аой"}
+
+
+def test_tags_are_assigned_and_removed_by_hand():
+    project = edits.add_tags(project_with(animation("А.Б"), animation("В")), ["А"])
+    project = edits.change_tags(project, ["0", "1"], add=["А", "Г"])
+    assert tagged(project) == {"А.Б": ["А", "Г"], "В": ["А", "Г"]}
+    assert project.tags == {"А", "Г"}
+
+    renamed = edits.rename_animation(project, "0", "Д.Б")
+    assert tagged(renamed)["Д.Б"] == ["Г"]  # "А" було лише з назви
+
+    project = edits.change_tags(project, ["0", "1"], remove=["А"])
+    assert tagged(project) == {"А.Б": ["А", "Г"], "В": ["Г"]}
+    assert tagged(edits.delete_tag(project, "Г")) == {"А.Б": ["А"], "В": []}
+
+
+def test_renamed_tag_stays_on_the_same_animations():
+    project = edits.add_tags(project_with(animation("А.Б"), animation("В"), animation("Г")), ["А"])
+    project = edits.change_tags(project, ["1"], add=["А"])
+    renamed = edits.rename_tag(project, "А", "Аой")
+    assert tagged(renamed) == {"А.Б": ["Аой"], "В": ["Аой"], "Г": []}
+    assert renamed.tags == {"Аой"}
+    case_only = edits.rename_tag(project, "А", "а")
+    assert tagged(case_only) == {"А.Б": ["а"], "В": ["а"], "Г": []}
+    assert not case_only.animations["0"].tags  # і далі береться з назви
+
+
+@pytest.mark.parametrize("name", ["", "  ", "аой", " Аой "])
+def test_tag_name_must_be_new_and_not_empty(name):
+    project = edits.add_tags(Project(), ["Аой", "Сайомі"])
+    with pytest.raises(EditError):
+        edits.add_tags(project, [name])
+    with pytest.raises(EditError):
+        edits.rename_tag(project, "Сайомі", name)
+
+
+def test_filter_needs_all_tags_and_all_words():
+    project = project_with(animation("Аой.Сайомі.Сон"), animation("Сайомі.Сон"), animation("Ліс"))
+    project = edits.add_tags(project, ["Аой", "Сайомі"])
+    project = edits.change_tags(project, ["2"], add=["Аой"])
+
+    def found(text="", *tags):
+        shown = AnimationFilter(text, frozenset(tags))
+        return [id for id, a in project.animations.items() if shown.matches(project, a)]
+
+    assert found() == ["0", "1", "2"]
+    assert found("", "Сайомі") == ["0", "1"]
+    assert found("", "Сайомі", "Аой") == ["0"]
+    assert found("сон", "Аой") == ["0"]
+    assert found("аой") == ["0", "2"]  # слово може бути й у теґу
+
+
+def test_possible_tags_come_from_repeated_name_parts():
+    names = ("Анім.Аой.Сон.1", "Анім.аой.Ліс.1", "Анім.Сайомі.Сон.1")
+    project = project_with(*map(animation, names), animation("Аой.Х", profile="q"))
+    project = edits.add_tags(project, ["Сон"])
+    assert possible_tags(project) == [NamePart("Анім", 3, 1), NamePart("Аой", 3, 2)]
+    assert tag_usage(project) == {"Сон": 2}
 
 
 def test_deleting_version_moves_only_its_animations():

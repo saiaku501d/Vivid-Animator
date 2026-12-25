@@ -1,23 +1,26 @@
-"""Дерево папок та анімацій профілю.
+"""Дерево папок та анімацій одного чи всіх профілів.
 
 Як і `LayerTree`, лише показує проєкт і повідомляє сигналами про наміри користувача.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Sequence
 
-from PyQt6.QtCore import QCollator, QLocale, QSignalBlocker, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDragMoveEvent, QDropEvent
 from PyQt6.QtWidgets import QAbstractItemView, QTreeWidget, QTreeWidgetItem
 
 from ..core.edits import Items
+from ..core.filtering import AnimationFilter
 from ..core.model import Animation, Location, Project
 from ..services.workspace import Workspace
+from .helpers import name_order
 
-# Вузол дерева: id анімації або розташування папки.
+# Вузол дерева: id анімації або розташування папки чи профілю.
 Node = str | Location
+
+_EVERYTHING = AnimationFilter()
 
 
 class NodeItem(QTreeWidgetItem):
@@ -28,61 +31,70 @@ class NodeItem(QTreeWidgetItem):
         self.setFlags(flags)
 
 
-def matches(project: Project, animation: Animation, query: str) -> bool:
-    """Чи є в повній назві анімації всі слова запиту."""
-    name = project.full_name(animation).lower()
-    return all(word in name for word in query.lower().split())
-
-
 def build_items(
-    project: Project, profile: str, query: str = ""
+    project: Project,
+    profiles: Sequence[str],
+    shown: AnimationFilter = _EVERYTHING,
+    *,
+    with_profiles: bool = False,
 ) -> tuple[list[NodeItem], dict[Node, NodeItem]]:
-    """Рядки профілю: головна анімація папки, вкладені папки, решта анімацій – за абеткою.
+    """Рядки списку: головна анімація папки, вкладені папки, решта анімацій – за абеткою.
 
-    `query` лишає анімації, що йому відповідають (див. `matches`), та їхні папки.
-    Повертає рядки верхнього рівня і всі рядки за вузлами.
+    `shown` лишає анімації, що йому відповідають, та їхні папки. `with_profiles` –
+    верхній рівень складається з профілів. Повертає рядки верхнього рівня і всі за вузлами.
     """
-    root = Location(profile)
+    roots = [Location(profile) for profile in profiles]
     animations = [
-        id for id in project.animations_in(root) if matches(project, project.animations[id], query)
+        id
+        for root in roots
+        for id in project.animations_in(root)
+        if not shown or shown.matches(project, project.animations[id])
     ]
     counts: dict[Location, int] = {}
-    if not query.strip():
-        counts = {folder: 0 for folder in project.folders if folder.profile == profile}
+    if not shown:
+        counts = {place: 0 for place in project.locations if place.profile in profiles}
     for id in animations:
-        for folder in project.animations[id].location.with_parents():
-            counts[folder] = counts.get(folder, 0) + 1
+        location = project.animations[id].location
+        for place in (Location(location.profile), *location.with_parents()):
+            counts[place] = counts.get(place, 0) + 1
 
     top_level: list[NodeItem] = []
     items: dict[Node, NodeItem] = {}
 
     def add(item: NodeItem, parent: Location) -> None:
         items[item.node] = item
-        if parent == root:
+        if parent not in items:
             top_level.append(item)
         elif isinstance(item.node, str) and project.animations[item.node].is_main:
             items[parent].insertChild(0, item)
         else:
             items[parent].addChild(item)
 
+    if with_profiles:
+        for root in roots:
+            if root in counts:
+                item = NodeItem(f"👤 {root.name}  ({counts[root]})", root)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
+                items[root] = item
+                top_level.append(item)
+
     # Батьківська папка завжди має коротший шлях, тому додається раніше за вкладені.
-    by_name = _name_order()
-    for folder in sorted(counts, key=lambda f: (len(f.path), by_name(f.name))):
+    by_name = name_order()
+    folders = [place for place in counts if place.path]
+    for folder in sorted(folders, key=lambda f: (len(f.path), by_name(f.name))):
         add(NodeItem(f"📁 {folder.name}  ({counts[folder]})", folder), folder.parent)
     for id in sorted(animations, key=lambda id: by_name(project.animations[id].name)):
         animation = project.animations[id]
         item = NodeItem(animation.name, id)
-        item.setToolTip(0, project.full_name(animation))
+        item.setToolTip(0, _tooltip(project, animation))
         add(item, animation.location)
     return top_level, items
 
 
-def _name_order() -> Callable[[str], Any]:
-    """Ключ сортування за українською абеткою і числами за величиною ("2" перед "10")."""
-    collator = QCollator(QLocale(QLocale.Language.Ukrainian))
-    collator.setNumericMode(True)
-    collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-    return collator.sortKey
+def _tooltip(project: Project, animation: Animation) -> str:
+    tags = sorted(project.tags_of(animation), key=name_order())
+    name = project.full_name(animation)
+    return f"{name}\n🏷️ {', '.join(tags)}" if tags else name
 
 
 class AnimationTree(QTreeWidget):
@@ -94,7 +106,9 @@ class AnimationTree(QTreeWidget):
         super().__init__()
         self._items: dict[Node, NodeItem] = {}
         self._shown: tuple | None = None
-        self._root = Location()
+        self._root = Location()  # поточний профіль
+        self._filter = _EVERYTHING
+        self._with_profiles = False
         self._opened: str | None = None  # анімація, відкрита під час останнього оновлення
         self.setHeaderHidden(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -105,23 +119,34 @@ class AnimationTree(QTreeWidget):
 
     # --- Відображення ---
 
-    def refresh(self, workspace: Workspace, query: str) -> None:
+    def refresh(
+        self,
+        workspace: Workspace,
+        shown_only: AnimationFilter = _EVERYTHING,
+        *,
+        all_profiles: bool = False,
+    ) -> None:
         project, session = workspace.project, workspace.session
-        shown = (session.profile, project.folders, _outline(project), query.lower().split())
+        self._root = Location(session.profile)
+        self._filter = shown_only
+        self._with_profiles = all_profiles and len(project.profiles) > 1
+        profiles = project.profiles if self._with_profiles else (session.profile,)
+        shown = (profiles, shown_only, _outline(project))
         rebuild = shown != self._shown
         selected = self._selected_nodes()
         with QSignalBlocker(self):
             if rebuild:
                 scroll = self.verticalScrollBar().value()
                 self._shown = shown
-                self._root = Location(session.profile)
                 self.clear()
-                top_level, self._items = build_items(project, session.profile, query)
+                top_level, self._items = build_items(
+                    project, profiles, shown_only, with_profiles=self._with_profiles
+                )
                 self.addTopLevelItems(top_level)
             for node, item in self._items.items():
                 if isinstance(node, Location):
                     # Під час пошуку все знайдене видно одразу.
-                    expanded = bool(query.strip()) or node in session.expanded
+                    expanded = bool(shown_only) or node in session.expanded
                     if item.isExpanded() != expanded:
                         item.setExpanded(expanded)
             if rebuild:
@@ -165,11 +190,22 @@ class AnimationTree(QTreeWidget):
         return [item.node for item in self.selectedItems()]
 
     def selected_items(self) -> Items:
+        """Вибрані анімації та папки. Самі профілі не враховуються: з ними діють інакше."""
         nodes = self._selected_nodes()
         return Items(
             animations=tuple(node for node in nodes if isinstance(node, str)),
-            folders=tuple(node for node in nodes if isinstance(node, Location)),
+            folders=tuple(node for node in nodes if isinstance(node, Location) and node.path),
         )
+
+    def selected_animations(self, project: Project) -> list[str]:
+        """Id вибраних анімацій, зокрема у вибраних папках і профілях.
+
+        Те, що приховав пошук, не враховується.
+        """
+        nodes = self._selected_nodes()
+        places = tuple(node for node in nodes if isinstance(node, Location))
+        chosen = Items(self.selected_items().animations, places).all_animations(project)
+        return [id for id in chosen if id in self._items]
 
     def single_selected(self) -> Node | None:
         nodes = self._selected_nodes()
@@ -185,7 +221,7 @@ class AnimationTree(QTreeWidget):
     # --- Дії користувача ---
 
     def _on_toggled(self, item: NodeItem, expanded: bool) -> None:
-        if self._shown and not self._shown[-1]:  # під час пошуку стан папок не запам'ятовується
+        if not self._filter:  # під час пошуку стан папок не запам'ятовується
             self.folder_toggled.emit(item.node, expanded)
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
@@ -206,15 +242,20 @@ class AnimationTree(QTreeWidget):
         if allowed:
             QTimer.singleShot(0, lambda: self.items_dropped.emit(items, target))
 
-    def _drop_target(self, event: QDropEvent) -> Location:
+    def _drop_target(self, event: QDropEvent) -> Location | None:
         """Порядок у дереві завжди абетковий, тож важить лише папка під курсором."""
         item = self.itemAt(event.position().toPoint())
         while item is not None and not isinstance(item.node, Location):
             item = item.parent()
-        return item.node if item is not None else self._root
+        if item is None:  # порожнє місце – корінь профілю, якщо він у списку один
+            return None if self._with_profiles else self._root
+        return item.node
 
-    def _can_drop(self, target: Location) -> bool:
-        return not any(folder.contains(target) for folder in self.selected_items().folders)
+    def _can_drop(self, target: Location | None) -> bool:
+        items = self.selected_items()
+        if target is None or not items:
+            return False
+        return not any(folder.contains(target) for folder in items.folders)
 
 
 def _is_revealed(item: QTreeWidgetItem) -> bool:
@@ -224,6 +265,9 @@ def _is_revealed(item: QTreeWidgetItem) -> bool:
 
 def _outline(project: Project) -> tuple:
     """Те в проєкті, від чого залежить дерево."""
-    return project.name_separator, tuple(
-        (id, animation.name, animation.location) for id, animation in project.animations.items()
+    return (
+        project.name_separator,
+        project.tags,
+        project.locations,
+        tuple((id, anim.name, anim.location, anim.tags) for id, anim in project.animations.items()),
     )

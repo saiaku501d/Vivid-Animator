@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -189,6 +189,57 @@ def distribute_by_name(
 
     animations = {id: put_into_own_folder(id, anim) for id, anim in placed.animations.items()}
     return _checked(replace(placed, animations=animations))
+
+
+# --- Теґи ---
+
+
+def add_tags(project: Project, tags: Iterable[str]) -> Project:
+    for tag in tags:
+        project = replace(project, tags=project.tags | {_new_tag(project, tag)})
+    return project
+
+
+def rename_tag(project: Project, old: str, new: str) -> Project:
+    """Перейменовує теґ; анімації, що його мали, матимуть і новий."""
+    new = _new_tag(project, new, instead_of=old)
+    tagged = [id for id, anim in project.animations.items() if old in project.tags_of(anim)]
+    return change_tags(delete_tag(project, old), tagged, add=[new])
+
+
+def delete_tag(project: Project, tag: str) -> Project:
+    animations = _map_animations(
+        project, lambda a: replace(a, tags=a.tags - {tag}) if tag in a.tags else a
+    )
+    return replace(project, tags=project.tags - {tag}, animations=animations)
+
+
+def change_tags(
+    project: Project,
+    animation_ids: Iterable[str],
+    add: Collection[str] = (),
+    remove: Collection[str] = (),
+) -> Project:
+    """Призначає і знімає теґи вручну. Теґ, що є в самій назві, зняти не можна."""
+    project = replace(project, tags=project.tags.union(add))
+    animations = dict(project.animations)
+    for animation_id in animation_ids:
+        animation = animations[animation_id]
+        animation = replace(animation, tags=animation.tags.difference(remove))
+        missing = frozenset(add) - project.tags_of(animation)
+        animations[animation_id] = replace(animation, tags=animation.tags | missing)
+    return replace(project, animations=animations)
+
+
+def _new_tag(project: Project, tag: str, instead_of: str | None = None) -> str:
+    tag = _required(tag)
+    taken = {known.casefold() for known in project.tags if known != instead_of}
+    if tag.casefold() in taken:
+        raise EditError(f"Теґ «{tag}» уже є.")
+    return tag
+
+
+# --- Спільне для папок і назв ---
 
 
 def _relocate(project: Project, source: Location, target: Location) -> Project:

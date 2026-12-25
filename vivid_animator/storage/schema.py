@@ -35,7 +35,11 @@ def encode(document: Document) -> Raw:
         "sorting_rules": [asdict(rule) for rule in project.sorting_rules],
         "name_separator": project.name_separator,
         "folders": _encode_locations(project.folders),
-        "animations": {id: asdict(anim) for id, anim in project.animations.items()},
+        "tags": sorted(project.tags),
+        "animations": {
+            id: {**asdict(anim), "tags": sorted(anim.tags)}
+            for id, anim in project.animations.items()
+        },
         "session": {
             **asdict(document.session),
             "expanded": _encode_locations(document.session.expanded),
@@ -56,12 +60,14 @@ def decode(raw: Raw) -> Document:
     if version_id not in {v.id for v in versions}:
         version_id = versions[0].id if versions else None
 
+    animations = {id: _animation(anim) for id, anim in raw["animations"].items()}
     project = Project(
         versions=versions,
         profiles=profiles,
         folders=frozenset(_location(folder) for folder in raw["folders"]),
-        animations={id: _animation(anim) for id, anim in raw["animations"].items()},
+        animations=animations,
         name_separator=raw["name_separator"],
+        tags=frozenset(raw["tags"]).union(*(anim.tags for anim in animations.values())),
         naming_rules=dict(raw["naming_rules"]),
         sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
     )
@@ -87,6 +93,7 @@ def _animation(raw: Raw) -> Animation:
         **{
             **raw,
             "location": _location(raw["location"]),
+            "tags": frozenset(raw["tags"]),
             "objects": tuple(_object(obj) for obj in raw["objects"]),
         }
     )

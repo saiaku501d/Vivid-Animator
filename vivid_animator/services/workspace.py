@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -152,9 +152,12 @@ class Workspace(QObject):
     # --- Навігація (не є правками) ---
 
     def select_animation(self, animation_id: str | None) -> None:
+        """Відкриває анімацію разом з її профілем."""
         if animation_id == self._animation_id:
             return
         self._animation_id = animation_id
+        if self.animation:
+            self._session = replace(self._session, profile=self.animation.location.profile)
         if self.version:
             self._session = replace(self._session, version_id=self.version.id)
         self._reveal_animation()
@@ -193,7 +196,8 @@ class Workspace(QObject):
     def _add_animation(self, label: str, animation: Animation) -> None:
         animation_id = edits.new_id()
         project = edits.add_animation(self._project, animation_id, animation)
-        self._commit(label, project, select=animation_id)
+        session = replace(self._session, profile=animation.location.profile)
+        self._commit(label, project, select=animation_id, session=session)
 
     def rename_animation(self, name: str) -> None:
         self._require_animation()
@@ -259,6 +263,24 @@ class Workspace(QObject):
         for source, target in moved.items():
             expanded = frozenset(folder.moved(source, target) for folder in expanded)
         return replace(self._session, expanded=expanded)
+
+    # --- Теґи ---
+
+    def add_tags(self, tags: Sequence[str]) -> None:
+        label = "Новий теґ" if len(tags) == 1 else "Нові теґи"
+        self._commit(label, edits.add_tags(self._project, tags))
+
+    def rename_tag(self, old: str, new: str) -> None:
+        self._commit("Перейменування теґу", edits.rename_tag(self._project, old, new))
+
+    def delete_tag(self, tag: str) -> None:
+        self._commit("Видалення теґу", edits.delete_tag(self._project, tag))
+
+    def change_tags(
+        self, animation_ids: Sequence[str], add: Sequence[str], remove: Sequence[str]
+    ) -> None:
+        project = edits.change_tags(self._project, animation_ids, add, remove)
+        self._commit("Теґи анімацій", project)
 
     # --- Профілі ---
 
@@ -511,7 +533,7 @@ class Workspace(QObject):
     def _restore(self, snapshot: Snapshot) -> None:
         # Згорнутість папок – не правка: лишається поточною. Зі знімка береться
         # лише стан тих папок, яких зараз немає і які от-от повернуться.
-        returning = snapshot.session.expanded - self._project.folders
+        returning = snapshot.session.expanded - self._project.locations
         self._project = snapshot.project
         self._session = replace(snapshot.session, expanded=self._session.expanded | returning)
         self._animation_id = snapshot.animation_id
@@ -522,7 +544,10 @@ class Workspace(QObject):
     def _reveal_animation(self) -> None:
         """Розгортає папки, у яких лежить вибрана анімація."""
         if self.animation:
-            self._session = self._with_expanded(*self.animation.location.with_parents())
+            location = self.animation.location
+            self._session = self._with_expanded(
+                Location(location.profile), *location.with_parents()
+            )
 
     def _fix_session(self) -> None:
         """Прибирає посилання на те, чого в проєкті вже немає."""
@@ -532,7 +557,7 @@ class Workspace(QObject):
         if project.version(session.version_id) is None:
             first = project.versions[0].id if project.versions else None
             session = replace(session, version_id=first)
-        self._session = replace(session, expanded=session.expanded & project.folders)
+        self._session = replace(session, expanded=session.expanded & project.locations)
 
         animation = project.animations.get(self._animation_id)
         if animation is None or animation.location.profile != session.profile:

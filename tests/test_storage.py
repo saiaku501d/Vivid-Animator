@@ -3,6 +3,7 @@ from datetime import timedelta
 
 import pytest
 
+from vivid_animator.core.edits import with_all_folders
 from vivid_animator.core.model import (
     Animation,
     Document,
@@ -16,6 +17,7 @@ from vivid_animator.core.model import (
 )
 from vivid_animator.storage.migrations import SCHEMA_VERSION
 from vivid_animator.storage.repository import LoadError, ProjectRepository
+from vivid_animator.storage.schema import encode
 
 DOCUMENT = Document(
     Project(
@@ -31,6 +33,7 @@ DOCUMENT = Document(
         animations={
             "id1": Animation(
                 name="Ходьба",
+                tags=frozenset({"Герой"}),
                 location=Location("Інший", ("А", "Б")),
                 version_id="v1",
                 export_format="gif",
@@ -45,6 +48,7 @@ DOCUMENT = Document(
             )
         },
         name_separator="_",
+        tags=frozenset({"Герой", "Ніде не вжитий"}),
         naming_rules={"_J": "куртка"},
     ),
     Session("Інший", "v1", frozenset({Location("Інший", ("А",))})),
@@ -188,9 +192,18 @@ def test_second_format_is_upgraded(repository):
     assert (second.name, second.location) == ("В", Location("Дефолтний"))
     assert first.objects[0].layers[0].overrides == {"opacity": 5}
     assert document.project.folders == frozenset()
-    (kept,) = repository.backup_dir.glob("before_format_3_*.json")
+    (kept,) = repository.backup_dir.glob(f"before_format_{SCHEMA_VERSION}_*.json")
     assert kept.read_bytes() == original
     assert repository.load() == document
+
+
+def test_third_format_is_upgraded(repository):
+    """Формат, що був у програмі до появи теґів."""
+    project = Project(animations={"a": Animation("Б", Location("Дефолтний", ("А",)))})
+    raw = encode(Document(project))
+    del raw["tags"], raw["animations"]["a"]["tags"]
+    write(repository, {**raw, "schema_version": 3})
+    assert repository.load().project == with_all_folders(project)
 
 
 @pytest.mark.parametrize(
@@ -202,6 +215,7 @@ def test_second_format_is_upgraded(repository):
         {"schema_version": 999},
         {"schema_version": 2},
         {"schema_version": 3},
+        {"schema_version": 4},
     ],
 )
 def test_unreadable_database_is_never_modified(repository, content):

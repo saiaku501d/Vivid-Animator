@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class UnsupportedSchemaError(Exception):
@@ -149,4 +149,14 @@ def _from_2_to_3(old: Raw) -> Raw:
     }
 
 
-_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3}
+def _from_3_to_4(old: Raw) -> Raw:
+    """З'являються теґи."""
+    return {
+        **old,
+        "schema_version": 4,
+        "tags": [],
+        "animations": {id: {**anim, "tags": []} for id, anim in old["animations"].items()},
+    }
+
+
+_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3, 3: _from_3_to_4}
