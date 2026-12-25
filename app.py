@@ -1,4 +1,4 @@
-"""Запуск: `python app.py`. База, експорт і резервні копії лежать поруч із цим файлом."""
+"""Запуск: `python app.py`. Збереження – у папці `data`, експорт – в `animations_export`."""
 
 import sys
 from pathlib import Path

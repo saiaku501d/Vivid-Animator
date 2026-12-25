@@ -14,7 +14,7 @@ from .migrations import SCHEMA_VERSION, migrate, schema_version
 from .schema import decode, encode
 
 DATABASE_NAME = "animations_db.json"
-BACKUP_DIR_NAME = "animations_backups"
+BACKUP_DIR_NAME = "backups"
 _BACKUP_PREFIX = "animations_db_"
 _TIME_FORMAT = "%Y-%m-%d_%H-%M-%S"
 
@@ -47,13 +47,14 @@ class ProjectRepository:
 
     def save(self, document: Document) -> None:
         """Записує базу так, щоб збій посеред запису не зіпсував наявний файл."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._backup_if_due()
         temporary = self.path.with_name(self.path.name + ".tmp")
         with open(temporary, "w", encoding="utf-8") as file:
             json.dump(encode(document), file, indent=2, ensure_ascii=False)
             file.flush()
             os.fsync(file.fileno())
-        _replace(temporary, self.path)
+        replace_file(temporary, self.path)
 
     def backups(self) -> list[Path]:
         """Автоматичні копії, від найновішої."""
@@ -80,7 +81,9 @@ class ProjectRepository:
         """
         document = _to_document(_read_raw(backup)) if backup else Document()
         if self.path.exists():
-            _replace(self.path, self.path.with_name(f"animations_db_broken_{_timestamp()}.json"))
+            replace_file(
+                self.path, self.path.with_name(f"animations_db_broken_{_timestamp()}.json")
+            )
         self.save(document)
         return document
 
@@ -90,7 +93,7 @@ class ProjectRepository:
         Ця копія не ротується: вона потрібна, щоб повернутися до старої програми.
         """
         try:
-            self.backup_dir.mkdir(exist_ok=True)
+            self.backup_dir.mkdir(parents=True, exist_ok=True)
             name = f"before_format_{SCHEMA_VERSION}_{_timestamp()}.json"
             shutil.copy2(self.path, self.backup_dir / name)
             self.save(document)
@@ -103,7 +106,7 @@ class ProjectRepository:
         backups = self.backups()
         if backups and abs(datetime.now() - _backup_time(backups[0])) < self._backup_interval:
             return
-        self.backup_dir.mkdir(exist_ok=True)
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.path, self.backup_dir / f"{_BACKUP_PREFIX}{_timestamp()}.json")
         for outdated in self.backups()[self._max_backups :]:
             outdated.unlink(missing_ok=True)
@@ -129,7 +132,7 @@ def _to_document(raw: dict) -> Document:
         raise LoadError(str(error)) from error
 
 
-def _replace(source: Path, target: Path) -> None:
+def replace_file(source: Path, target: Path) -> None:
     """`os.replace` з повторами: у Windows антивірус може на мить зайняти файл."""
     for delay in (0.05, 0.1, 0.2, 0.4):
         try:

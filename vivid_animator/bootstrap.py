@@ -15,16 +15,29 @@ from .services.background import BackgroundRunner
 from .services.export import EXPORT_DIR_NAME, ExportService
 from .services.preview import PreviewService
 from .services.workspace import Workspace
+from .storage.location import data_dir, move_old_files
 from .storage.repository import LoadError, ProjectRepository
 from .ui.main_window import MainWindow
 
 
-def main(data_dir: Path) -> int:
-    """`data_dir` – папка з базою; туди ж потрапляють експорт і резервні копії."""
+def main(root: Path) -> int:
+    """`root` – папка, у якій лежать папки збережень та експорту."""
     app = QApplication(sys.argv)
     sys.excepthook = _show_unexpected_error
 
-    repository = ProjectRepository(data_dir)
+    try:
+        messages = move_old_files(root)
+    except OSError as error:
+        # Продовжити не можна: програма відкрила б порожню базу замість наявної.
+        QMessageBox.critical(
+            None,
+            "Не вдалося перенести файли збереження",
+            f"{error}\n\nЗакрийте програми, у яких відкрито базу, і запустіть знову. "
+            "Файли не пошкоджено.",
+        )
+        return 1
+
+    repository = ProjectRepository(data_dir(root))
     document = _load(repository)
     if document is None:
         return 1
@@ -33,8 +46,10 @@ def main(data_dir: Path) -> int:
     cache = ImageCache()
     workspace = Workspace(repository, document, runner)
     preview = PreviewService(runner, cache)
-    exporter = ExportService(runner, workspace.catalogs, cache, data_dir / EXPORT_DIR_NAME)
+    exporter = ExportService(runner, workspace.catalogs, cache, root / EXPORT_DIR_NAME)
     window = MainWindow(workspace, preview, exporter)
+    for message in messages:
+        workspace.message.emit(message)
     workspace.start()
     window.show()
 
