@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QComboBox, QGroupBox, QHBoxLayout
 from ..core.model import GameVersion
 from ..services.workspace import Workspace
 from .dialogs.version import VersionDialog
+from .dialogs.version_rules import VersionRulesDialog
 from .helpers import confirm, make_button
 
 
@@ -20,16 +21,22 @@ class VersionBar(QGroupBox):
         self._versions = QComboBox()
         self._versions.currentIndexChanged.connect(self._on_selected)
         rescan = make_button("🔄", workspace.rescan, tooltip="Перечитати файли з диска")
-        edit = make_button("✏️ Редаг.", self._edit)
-        delete = make_button("❌ Видалити", self._delete)
-        self._version_buttons = (rescan, edit, delete)
+        add = make_button("➕", self._add, tooltip="Нова версія")
+        edit = make_button("✏️", self._edit, tooltip="Назва й папка версії")
+        delete = make_button("❌", self._delete, tooltip="Видалити версію")
+        for button in (rescan, add, edit, delete):
+            button.setMaximumWidth(36)  # місце потрібне назві версії
+        rules = make_button(
+            "⚙️ Назви файлів",
+            self._edit_rules,
+            tooltip="Як читати файли гри: розділювачі, номер кадру, типи файлів, вирівнювання",
+        )
+        self._version_buttons = (rescan, edit, delete, rules)
 
         layout = QHBoxLayout(self)
         layout.addWidget(self._versions, 1)
-        layout.addWidget(rescan)
-        layout.addWidget(make_button("➕ Додати", self._add))
-        layout.addWidget(edit)
-        layout.addWidget(delete)
+        for button in (rescan, add, edit, delete, rules):
+            layout.addWidget(button)
         workspace.changed.connect(self.refresh)
 
     def refresh(self) -> None:
@@ -59,6 +66,12 @@ class VersionBar(QGroupBox):
         dialog = VersionDialog(self, version.name, version.path)
         if dialog.exec():
             self._workspace.update_version(dialog.name, dialog.path)
+
+    def _edit_rules(self) -> None:
+        workspace = self._workspace
+        dialog = VersionRulesDialog(self, workspace.project, workspace.version, workspace.catalog)
+        if dialog.exec():
+            workspace.set_version_rules(dialog.version_ids(), dialog.naming(), dialog.alignment())
 
     def _delete(self) -> None:
         project, version = self._workspace.project, self._workspace.version

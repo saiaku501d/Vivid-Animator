@@ -3,7 +3,7 @@ from PIL import Image
 
 from vivid_animator.core import timeline
 from vivid_animator.core.catalog import SpriteCatalog
-from vivid_animator.core.model import Animation, Layer, LayerSettings, SpriteObject
+from vivid_animator.core.model import Alignment, Animation, Layer, LayerSettings, SpriteObject
 from vivid_animator.core.rendering import Cancelled, ImageCache, render_frames
 from vivid_animator.core.timeline import RenderLayer, parse_frame_range, source_file
 
@@ -73,6 +73,23 @@ def test_layers_are_stacked_and_aligned_to_bottom_center(game):
     assert image.size == (8, 8)
     blue = [(x, y) for x in range(8) for y in range(8) if image.getpixel((x, y)) == BLUE]
     assert blue == [(4, 5), (4, 6), (5, 5), (5, 6)]
+
+
+@pytest.mark.parametrize(
+    ("alignment", "corner"),
+    [
+        (Alignment.TOP_LEFT, (0, 0)), (Alignment.TOP, (3, 0)), (Alignment.TOP_RIGHT, (6, 0)),
+        (Alignment.LEFT, (0, 2)), (Alignment.CENTER, (3, 2)), (Alignment.RIGHT, (6, 2)),
+        (Alignment.BOTTOM_LEFT, (0, 4)), (Alignment.BOTTOM, (3, 4)),
+        (Alignment.BOTTOM_RIGHT, (6, 4)),
+    ],
+)  # fmt: skip
+def test_alignment(game, alignment, corner):
+    game("big", 1, size=(8, 6), color=RED)
+    game("small", 1, size=(2, 2), color=BLUE)
+    (image,) = render(game, [layer("big"), layer("small")], alignment=alignment)
+    blue = [(x, y) for x in range(8) for y in range(6) if image.getpixel((x, y)) == BLUE]
+    assert (blue[0], len(blue)) == (corner, 4)
 
 
 def test_offset_outside_canvas_is_clipped(game):

@@ -85,6 +85,7 @@ class PreviewPanel(QWidget):
                 if animation.single_frame
                 else range(animation.frames_count),
                 catalog=catalog,
+                alignment=workspace.version.alignment,
                 highlight_key=self._selected_key if self._highlight.isChecked() else None,
             )
         )

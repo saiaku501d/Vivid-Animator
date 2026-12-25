@@ -9,8 +9,11 @@ from typing import Any
 from ..core.edits import with_all_folders
 from ..core.model import (
     SETTING_NAMES,
+    Alignment,
     Animation,
     Document,
+    FileNaming,
+    FramePosition,
     GameVersion,
     Layer,
     LayerSettings,
@@ -49,7 +52,7 @@ def encode(document: Document) -> Raw:
 
 
 def decode(raw: Raw) -> Document:
-    versions = tuple(GameVersion(**version) for version in raw["versions"])
+    versions = tuple(_version(version) for version in raw["versions"])
     profiles = tuple(raw["profiles"])
     if not profiles:
         raise ValueError("у базі немає жодного профілю")
@@ -77,6 +80,23 @@ def decode(raw: Raw) -> Document:
         session=Session(
             profile, version_id, frozenset(_location(folder) for folder in session["expanded"])
         ),
+    )
+
+
+def _version(raw: Raw) -> GameVersion:
+    naming = raw["naming"]
+    return GameVersion(
+        **{
+            **raw,
+            "naming": FileNaming(
+                **{
+                    **naming,
+                    "frame_position": FramePosition(naming["frame_position"]),
+                    "extensions": tuple(naming["extensions"]),
+                }
+            ),
+            "alignment": Alignment(raw["alignment"]),
+        }
     )
 
 

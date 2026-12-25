@@ -11,7 +11,16 @@ from PyQt6.QtWidgets import QApplication, QCheckBox, QLineEdit, QMessageBox, QPu
 
 from vivid_animator import bootstrap
 from vivid_animator.core.edits import Items, NodePath
-from vivid_animator.core.model import Location, SortingRule, SpriteObject, TagGroup
+from vivid_animator.core.model import (
+    MAX_FRAMES,
+    Alignment,
+    FileNaming,
+    FramePosition,
+    Location,
+    SortingRule,
+    SpriteObject,
+    TagGroup,
+)
 from vivid_animator.core.rendering import ImageCache
 from vivid_animator.services.background import BackgroundRunner
 from vivid_animator.services.export import ExportService
@@ -27,6 +36,7 @@ from vivid_animator.ui.dialogs.assign_tags import AssignTagsDialog
 from vivid_animator.ui.dialogs.distribute import DistributeDialog
 from vivid_animator.ui.dialogs.move import MoveDialog
 from vivid_animator.ui.dialogs.tags import TagsDialog
+from vivid_animator.ui.dialogs.version_rules import VersionRulesDialog
 from vivid_animator.ui.drop_tree import Where
 from vivid_animator.ui.edit_menu import EditMenu
 from vivid_animator.ui.layer_tree import LayerTree, plan_drop
@@ -259,8 +269,8 @@ def test_rescan_requested_during_scan_is_not_lost(app, game, monkeypatch):
     release = threading.Event()
     scan = app.workspace.catalogs.scan
 
-    def slow_scan(path):
-        catalog = scan(path)
+    def slow_scan(*source):
+        catalog = scan(*source)
         release.wait(5)
         return catalog
 
@@ -316,6 +326,112 @@ def test_save_failure_is_reported_and_retried(app, monkeypatch):
     assert [a.name for a in app.repository.load().project.animations.values()] == ["x"]
 
 
+# --- Правила версії гри ---
+
+
+def rules_dialog(app):
+    workspace = app.workspace
+    return VersionRulesDialog(None, workspace.project, workspace.version, workspace.catalog)
+
+
+def preview_rows(dialog):
+    dialog._update_preview()
+    items = [dialog._files.topLevelItem(i) for i in range(dialog._files.topLevelItemCount())]
+    return [tuple(item.text(column) for column in range(3)) for item in items]
+
+
+def test_rules_dialog_keeps_every_rule(app):
+    naming = FileNaming("_ ()~", True, FramePosition.ANYWHERE, 1, True, True, ("png", "tga"))
+    app.workspace.set_version_rules([app.workspace.version.id], naming, Alignment.TOP_LEFT)
+    wait_until(lambda: app.workspace.catalog)
+    dialog = rules_dialog(app)
+    assert (dialog.naming(), dialog.alignment()) == (naming, Alignment.TOP_LEFT)
+    dialog._extensions.setText(" .PNG, *.webp png")
+    assert dialog.naming().extensions == ("png", "webp")
+    dialog._reset.click()
+    assert (dialog.naming(), dialog.alignment()) == (FileNaming(), Alignment.BOTTOM)
+    dialog._separators["_"].setChecked(False)
+    dialog._other_separators.setText("(")  # половина пари
+    assert dialog.naming().separators == "("
+
+
+def test_rules_dialog_shows_the_effect_on_real_files(app, game):
+    app.add_ready_animation()
+    game("bat-fly", [1, 2, 4])
+    for path in game.root.glob("bat*"):
+        path.rename(path.with_name(path.name.replace("_", "-")))
+    game("hero_B", 1, folder="copy")
+    (game.root / "background.png").touch()
+    app.workspace.rescan()
+    wait_until(lambda: not app.workspace.is_scanning)
+
+    dialog = rules_dialog(app)
+    assert preview_rows(dialog) == [
+        ("⚠️ Не розпізнано: 1", "", ""),
+        ("bat-fly-", "1–4, бракує 1", "bat-fly-01.png"),
+        ("hero_B", "0–3", dialog._files.topLevelItem(2).text(2)),
+        ("hero_J", "0–3", "hero_J_00.png"),
+    ]
+    assert "Не розпізнано: 1" in dialog._summary.text()
+    assert "Той самий шар і кадр у різних файлів: 1" in dialog._summary.text()
+    assert "втратять" not in dialog._summary.text()
+
+    dialog._separators["_"].setChecked(False)
+    dialog._separators["-"].setChecked(True)
+    dialog._unnumbered.setChecked(True)
+    assert [row[0] for row in preview_rows(dialog)] == [
+        "background",
+        "bat-fly",
+        "hero_B_",
+        "hero_J_",
+    ]
+    assert "втратять шарів: 2 (hero_B, hero_J)" in dialog._summary.text()
+
+    dialog._sample.setText("bat-fly-07")
+    dialog._update_preview()
+    assert dialog._sample_result.text() == "→ шар «bat-fly», кадр 7"
+    dialog._extensions.clear()
+    assert preview_rows(dialog) == [] and not dialog._ok.isEnabled()
+
+
+def test_changed_rules_apply_to_files_preview_and_similar_versions(app, game, monkeypatch):
+    game("bat-fly", [1, 2], size=(2, 2))
+    for path in game.root.glob("bat*"):
+        path.rename(path.with_name(path.name.replace("_", "-")))
+    workspace = app.workspace
+    first = workspace.version.id
+    workspace.add_version("Друга", str(game.root))
+    workspace.add_version("Третя", str(game.root))
+    third = workspace.version.id
+    workspace.set_version_rules([third], FileNaming(first_frame=5), Alignment.TOP)
+    workspace.select_version(first)
+    wait_until(lambda: workspace.catalog and not workspace.is_scanning)
+
+    def edit(dialog):
+        dialog._separators["-"].setChecked(True)
+        dialog._first_frame.setValue(1)
+        return True
+
+    monkeypatch.setattr(VersionRulesDialog, "exec", edit)
+    app.click("Назви файлів")
+    changed = [v.naming == FileNaming("_-", first_frame=1) for v in workspace.project.versions]
+    assert changed == [True, True, False]
+    app.add_ready_animation("bat", "bat-fly")
+    assert app.layers() == [["bat-fly"]]
+    assert workspace.animation.frames_count == 2
+    wait_until(lambda: len(app.preview._frames) == 2 and all(app.preview._frames))
+
+    workspace.add_version("Четверта", str(game.root))
+    assert workspace.version.naming == FileNaming("_-", first_frame=1)
+
+
+def test_file_number_that_is_not_a_frame_does_not_hang_the_program(app, game):
+    game("hero_photo", [20240101])
+    app.add_ready_animation()
+    assert app.workspace.animation.frames_count == MAX_FRAMES
+    assert any("Анімацію обмежено" in message for message in app.messages)
+
+
 # --- Скасування дій ---
 
 
@@ -366,6 +482,12 @@ def undoable_actions(app):
         ("Видалення теґів", lambda: workspace.delete_tags(["т2"], ["Р"])),
         ("Новий профіль", lambda: workspace.add_profile("Другий")),
         ("Перейменування профілю", lambda: workspace.rename_profile("Третій")),
+        (
+            "Назви файлів гри",
+            lambda: workspace.set_version_rules(
+                [workspace.version.id], FileNaming("-"), Alignment.CENTER
+            ),
+        ),
         ("Словник підписів", lambda: workspace.set_naming_rules({"_J": "куртка"})),
         ("Правила сортування", lambda: workspace.set_sorting_rules((SortingRule("_J"),))),
         ("Видалення профілю", lambda: workspace.delete_profile()),
@@ -1014,3 +1136,29 @@ def test_broken_database_is_replaced_only_with_consent(qt, tmp_path, monkeypatch
         assert document is not None and broken[0].read_text() == "{broken"
     else:
         assert document is None and path.read_text() == "{broken" and not broken
+
+
+def test_scan_of_another_version_does_not_cancel_layer_search(app, tmp_path, monkeypatch):
+    """Пошук шарів чекає на свою папку, хоч би яка дочиталася раніше."""
+    other = tmp_path / "other"
+    other.mkdir()
+    workspace = app.workspace
+    first = workspace.version.id
+    wait_until(lambda: workspace.catalog)
+    release = {str(other): threading.Event(), workspace.version.path: threading.Event()}
+    scan = workspace.catalogs.scan
+
+    def slow_scan(path, *rest):
+        release[path].wait(5)
+        return scan(path, *rest)
+
+    monkeypatch.setattr(workspace.catalogs, "scan", slow_scan)
+    workspace.add_animation("hero")
+    workspace.add_object(SpriteObject("hero", "hero*"))
+    workspace.add_version("Інша", str(other))  # почалося читання іншої папки
+    workspace.select_version(first)
+    workspace.find_layers()
+    release[str(other)].set()
+    wait_until(lambda: any("Проіндексовано файлів: 0" in message for message in app.messages))
+    release[workspace.version.path].set()
+    wait_until(lambda: app.layers() == [["hero_B", "hero_J"]])

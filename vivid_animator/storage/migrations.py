@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 class UnsupportedSchemaError(Exception):
@@ -177,4 +177,31 @@ def _from_4_to_5(old: Raw) -> Raw:
     }
 
 
-_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3, 3: _from_3_to_4, 4: _from_4_to_5}
+def _from_5_to_6(old: Raw) -> Raw:
+    """Правила назв файлів і вирівнювання стають налаштуваннями версії гри."""
+    rules = {
+        "naming": {
+            "separators": "_",
+            "split_camel_case": False,
+            "frame_position": "end",
+            "first_frame": 0,
+            "allow_unnumbered": False,
+            "use_folders": False,
+            "extensions": ["png"],
+        },
+        "alignment": "bottom",
+    }
+    return {
+        **old,
+        "schema_version": 6,
+        "versions": [{**version, **rules} for version in old["versions"]],
+    }
+
+
+_MIGRATIONS = {
+    1: _from_1_to_2,
+    2: _from_2_to_3,
+    3: _from_3_to_4,
+    4: _from_4_to_5,
+    5: _from_5_to_6,
+}

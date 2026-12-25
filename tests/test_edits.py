@@ -7,7 +7,9 @@ from vivid_animator.core import edits
 from vivid_animator.core.edits import EditError, Items, NodePath
 from vivid_animator.core.filtering import AnimationFilter, NamePart, possible_tags, tag_usage
 from vivid_animator.core.model import (
+    Alignment,
     Animation,
+    FileNaming,
     GameVersion,
     Layer,
     LayerSettings,
@@ -412,6 +414,19 @@ def test_deleting_version_moves_only_its_animations():
     project = project_with(*(animation(v.id, version_id=v.id) for v in versions), versions=versions)
     after = edits.delete_version(project, "v2")
     assert [a.version_id for a in after.animations.values()] == ["v1", "v1", "v3"]
+
+
+def test_version_rules():
+    naming = FileNaming(separators="-")
+    project = project_with(versions=tuple(GameVersion(v, v, v) for v in ("v1", "v2", "v3")))
+    project = edits.set_version_rules(project, ["v1", "v3"], naming, Alignment.CENTER)
+    assert [v.naming == naming for v in project.versions] == [True, False, True]
+
+    project = edits.update_version(project, "v1", "Нова назва", "/new")
+    first = project.version("v1")
+    assert first == GameVersion("v1", "Нова назва", "/new", naming, Alignment.CENTER)
+    new = edits.new_version("v4", "/v4", like=first)
+    assert (new.path, new.naming, new.alignment) == ("/v4", naming, Alignment.CENTER)
 
 
 def test_profile_operations_affect_folders():

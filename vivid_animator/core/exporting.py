@@ -13,7 +13,7 @@ from typing import Protocol
 from PIL import Image
 
 from .catalog import SpriteCatalog
-from .model import Animation
+from .model import Alignment, Animation
 from .rendering import ImageCache, render_frames
 from .timeline import visible_layers
 
@@ -85,6 +85,7 @@ def export_animation(
     cache: ImageCache,
     *,
     still: bool,
+    alignment: Alignment = Alignment.BOTTOM,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
 ) -> Path:
@@ -103,6 +104,7 @@ def export_animation(
         frames,
         catalog,
         cache,
+        alignment=alignment,
         is_cancelled=is_cancelled,
         on_warning=on_warning,
     )

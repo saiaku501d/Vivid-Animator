@@ -31,6 +31,11 @@ class SpriteObjectDialog(QDialog):
 
         self._name = QLineEdit(self._original.name)
         self._pattern = QLineEdit(self._original.pattern)
+        self._pattern.setPlaceholderText("напр. hero_idle або *hero*_B*")
+        self._pattern.setToolTip(
+            "* – будь-який текст. Без зірочки це початок назви,\n"
+            "напр. група, скопійована з Vivid Inspector (Ctrl+C)."
+        )
         self._exclusions = QLineEdit(self._original.exclusions)
         self._exclusions.setPlaceholderText("через кому")
 
@@ -50,7 +55,7 @@ class SpriteObjectDialog(QDialog):
 
         form = QFormLayout()
         form.addRow("Назва:", self._name)
-        form.addRow("Шаблон (*):", self._pattern)
+        form.addRow("Шаблон назви:", self._pattern)
         form.addRow("Виключення:", self._exclusions)
         form.addRow(QLabel("<hr>"))
         form.addRow("Прозорість:", self._opacity)

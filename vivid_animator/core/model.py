@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
+from enum import Enum
 from typing import Any
 
 DEFAULT_PROFILE = "Дефолтний"
 DEFAULT_COLOR = "#FFFFFF"
 DEFAULT_EXPORT_FORMAT = "webp"
 DEFAULT_NAME_SEPARATOR = "."
+MAX_FRAMES = 1000  # більше кадрів в анімації – ознака, що номером стало щось інше
 
 # Місце в правилах сортування для шарів, до яких не підійшов жоден суфікс.
 BASE_RULE = "[БАЗА]"
@@ -44,7 +46,7 @@ SETTING_NAMES = tuple(f.name for f in fields(LayerSettings))
 
 @dataclass(frozen=True)
 class Layer:
-    key: str  # назва файлу без номера кадру, напр. "hero_B"
+    key: str  # назва файлу без номера кадру, напр. "hero_B" (див. `FileNaming`)
     name: str
     color: str = DEFAULT_COLOR
     enabled: bool = True
@@ -123,13 +125,53 @@ class Animation:
         return bool(self.location.path) and self.location.path[-1] == self.name
 
 
+class FramePosition(str, Enum):
+    """Де в назві файлу шукати номер кадру."""
+
+    END = "end"  # hero_01, hero01
+    START = "start"  # 01_hero
+    ANYWHERE = "anywhere"  # hero_01_B: останнє число, відділене розділювачами
+
+
+class Alignment(str, Enum):
+    """До чого вирівнюються шари різного розміру; звідси ж відраховується зміщення."""
+
+    TOP_LEFT = "top-left"
+    TOP = "top"
+    TOP_RIGHT = "top-right"
+    LEFT = "left"
+    CENTER = "center"
+    RIGHT = "right"
+    BOTTOM_LEFT = "bottom-left"
+    BOTTOM = "bottom"
+    BOTTOM_RIGHT = "bottom-right"
+
+
+@dataclass(frozen=True)
+class FileNaming:
+    """Як гра називає файли кадрів. Розбирає назви за цими правилами `core/naming.py`."""
+
+    separators: str = "_"  # кожен символ – окремий розділювач
+    split_camel_case: bool = False  # велика літера починає нову частину назви
+    frame_position: FramePosition = FramePosition.END
+    first_frame: int = 0  # номер, який гра дає першому кадру
+    allow_unnumbered: bool = False  # файл без номера – шар з одного кадру
+    use_folders: bool = False  # назва шару охоплює й папки: "Hero/Run/01.png" → "Hero/Run"
+    extensions: tuple[str, ...] = ("png",)
+
+
+DEFAULT_NAMING = FileNaming()
+
+
 @dataclass(frozen=True)
 class GameVersion:
-    """Папка зі спрайтами певної версії гри."""
+    """Папка зі спрайтами певної версії гри та правила, за якими її читати."""
 
     id: str
     name: str
     path: str
+    naming: FileNaming = DEFAULT_NAMING
+    alignment: Alignment = Alignment.BOTTOM
 
 
 @dataclass(frozen=True)
@@ -156,7 +198,7 @@ class Project:
     animations: Mapping[str, Animation] = field(default_factory=dict)  # за сталим id
     name_separator: str = DEFAULT_NAME_SEPARATOR  # з'єднує папки й назву в повну назву
     tag_groups: tuple[TagGroup, ...] = (TagGroup(),)  # порядок папок і теґів задає користувач
-    naming_rules: Mapping[str, str] = field(default_factory=dict)
+    naming_rules: Mapping[str, str] = field(default_factory=dict)  # підписи до частин назв шарів
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
 
     @property

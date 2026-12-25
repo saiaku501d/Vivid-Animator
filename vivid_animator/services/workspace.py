@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Collection, Hashable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -18,8 +18,11 @@ from ..core.detection import detect_layers
 from ..core.edits import EditError, Items, NodePath
 from ..core.history import Entry, History, Snapshot
 from ..core.model import (
+    MAX_FRAMES,
+    Alignment,
     Animation,
     Document,
+    FileNaming,
     GameVersion,
     Location,
     Project,
@@ -29,6 +32,9 @@ from ..core.model import (
 )
 from ..storage.repository import ProjectRepository
 from .background import BackgroundRunner
+
+# Папка й правила, за якими її читають: разом вони визначають індекс файлів.
+Source = tuple[str, FileNaming]
 
 _SAVE_DELAY_MS = 400
 _MAX_LISTED_CONFLICTS = 5
@@ -63,9 +69,9 @@ class Workspace(QObject):
         self._session = document.session
         self._animation_id: str | None = None
         self._history = History()
-        self._scans_in_progress: set[str] = set()
-        self._scans_to_repeat: set[str] = set()
-        self._detect_after_scan: tuple[str, str] | None = None  # (шлях, анімація)
+        self._scans_in_progress: set[Source] = set()
+        self._scans_to_repeat: set[Source] = set()
+        self._detect_after_scan: tuple[Source, str] | None = None  # (що читати, анімація)
 
         self._saved = document
         self._save_timer = QTimer(self, singleShot=True, interval=_SAVE_DELAY_MS)
@@ -105,11 +111,11 @@ class Workspace(QObject):
     @property
     def catalog(self) -> SpriteCatalog | None:
         """Файли поточної версії; None – версії немає або її ще індексують."""
-        return self.catalogs.get(self.version.path) if self.version else None
+        return self.catalogs.get(*_source(self.version)) if self.version else None
 
     @property
     def is_scanning(self) -> bool:
-        return self.version is not None and self.version.path in self._scans_in_progress
+        return self.version is not None and _source(self.version) in self._scans_in_progress
 
     # --- Скасування дій ---
 
@@ -339,8 +345,8 @@ class Workspace(QObject):
             )
 
     def add_version(self, name: str, path: str) -> None:
-        """Додає версію й одразу перемикає на неї вибрану анімацію."""
-        version = edits.new_version(name, path)
+        """Додає версію з правилами поточної й одразу перемикає на неї вибрану анімацію."""
+        version = edits.new_version(name, path, like=self.version)
         project = edits.add_version(self._project, version)
         if self._animation_id is not None:
             project = edits.update_animation(project, self._animation_id, version_id=version.id)
@@ -354,6 +360,14 @@ class Workspace(QObject):
                 "Зміна версії гри",
                 edits.update_version(self._project, self.version.id, name, path),
             )
+
+    def set_version_rules(
+        self, version_ids: Collection[str], naming: FileNaming, alignment: Alignment
+    ) -> None:
+        self._commit(
+            "Назви файлів гри",
+            edits.set_version_rules(self._project, version_ids, naming, alignment),
+        )
 
     def delete_version(self) -> None:
         if self.version:
@@ -422,9 +436,10 @@ class Workspace(QObject):
     def rescan(self) -> None:
         """Перечитує папку поточної версії з диска."""
         if self.version:
-            if self.version.path in self._scans_in_progress:
+            source = _source(self.version)
+            if source in self._scans_in_progress:
                 # Поточне сканування могло вже проминути щойно додані файли.
-                self._scans_to_repeat.add(self.version.path)
+                self._scans_to_repeat.add(source)
             else:
                 self._scan(self.version)
             self.changed.emit()
@@ -435,47 +450,62 @@ class Workspace(QObject):
         if self.version is None:
             self.message.emit("⚠️ Спочатку оберіть версію гри.")
             return
-        self._detect_after_scan = (self.version.path, self._animation_id)
+        self._detect_after_scan = (_source(self.version), self._animation_id)
         self.rescan()
 
     def _scan(self, version: GameVersion) -> None:
-        path = version.path
-        if path in self._scans_in_progress:
+        source = _source(version)
+        if source in self._scans_in_progress:
             return
-        self._scans_in_progress.add(path)
+        self._scans_in_progress.add(source)
         self.message.emit(f"Індексація файлів з версії '{version.name}'...")
-        self._start_scan(path)
+        self._start_scan(source)
 
-    def _start_scan(self, path: str) -> None:
+    def _start_scan(self, source: Source) -> None:
         self._runner.submit(
-            lambda: self.catalogs.scan(path),
-            on_done=lambda catalog: self._on_scanned(path, catalog),
-            on_error=lambda error: self._on_scan_failed(path, error),
+            lambda: self.catalogs.scan(*source),
+            on_done=lambda catalog: self._on_scanned(source, catalog),
+            on_error=lambda error: self._on_scan_failed(source, error),
         )
 
-    def _on_scanned(self, path: str, catalog: SpriteCatalog) -> None:
-        if path in self._scans_to_repeat:
-            self._scans_to_repeat.discard(path)
-            self._start_scan(path)
+    def _on_scanned(self, source: Source, catalog: SpriteCatalog) -> None:
+        if source in self._scans_to_repeat:
+            self._scans_to_repeat.discard(source)
+            self._start_scan(source)
             return
-        self._scans_in_progress.discard(path)
+        self._scans_in_progress.discard(source)
         if catalog.exists:
-            self.message.emit(f"✅ Проіндексовано {catalog.total_files} .png файлів.")
+            text = f"✅ Проіндексовано файлів: {catalog.total_files}, шарів: {catalog.layer_count}"
+            if catalog.unrecognized:
+                text += f", без номера кадру: {len(catalog.unrecognized)}"
+            self.message.emit(f"{text}.")
         else:
-            self.message.emit(f"⚠️ Папку не знайдено: {path}")
+            self.message.emit(f"⚠️ Папку не знайдено: {source[0]}")
         self._report_conflicts(catalog)
 
-        pending, self._detect_after_scan = self._detect_after_scan, None
-        if pending == (path, self._animation_id) and catalog.exists:
+        if self._take_detection(source) and catalog.exists:
             self._apply_detection(catalog)
         self._notify()
 
-    def _on_scan_failed(self, path: str, error: BaseException) -> None:
-        self._scans_in_progress.discard(path)
-        self._scans_to_repeat.discard(path)
-        self._detect_after_scan = None
-        self.message.emit(f"❌ Не вдалося прочитати папку {path}: {error}")
+    def _on_scan_failed(self, source: Source, error: BaseException) -> None:
+        self._scans_in_progress.discard(source)
+        self._scans_to_repeat.discard(source)
+        self._take_detection(source)
+        self.message.emit(f"❌ Не вдалося прочитати папку {source[0]}: {error}")
         self.changed.emit()
+
+    def _take_detection(self, source: Source) -> bool:
+        """Чи чекала вибрана анімація на читання `source`, щоб знайти шари. Далі вже не чекає."""
+        if self._detect_after_scan is None or self._detect_after_scan[0] != source:
+            return False
+        _, animation_id = self._detect_after_scan
+        self._detect_after_scan = None
+        # Поки файли читалися, могли вибрати іншу анімацію, версію або правила.
+        return (
+            self.version is not None
+            and animation_id == self._animation_id
+            and source == _source(self.version)
+        )
 
     def _report_conflicts(self, catalog: SpriteCatalog) -> None:
         if not catalog.conflicts:
@@ -500,13 +530,18 @@ class Workspace(QObject):
             return
         changes: dict[str, Any] = {"objects": result.objects}
         if result.frames_count:
-            changes["frames_count"] = result.frames_count
+            changes["frames_count"] = min(result.frames_count, MAX_FRAMES)
         self._commit(
             "Пошук шарів", edits.update_animation(self._project, self._animation_id, **changes)
         )
         self.message.emit(
             f"✅ Шари знайдено та відсортовано! Кадрів у системі: {result.frames_count or 0}."
         )
+        if (result.frames_count or 0) > MAX_FRAMES:
+            self.message.emit(
+                f"⚠️ Анімацію обмежено до {MAX_FRAMES} кадрів. Схоже, кадром стало інше число "
+                "з назви: перевірте «⚙️ Назви файлів» версії гри."
+            )
 
     # --- Внутрішнє ---
 
@@ -583,3 +618,7 @@ class Workspace(QObject):
             self._scan(self.version)
         self._save_timer.start()
         self.changed.emit()
+
+
+def _source(version: GameVersion) -> Source:
+    return version.path, version.naming

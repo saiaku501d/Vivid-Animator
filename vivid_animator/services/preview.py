@@ -11,6 +11,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
 
 from ..core.catalog import SpriteCatalog
+from ..core.model import Alignment
 from ..core.rendering import Cancelled, ImageCache, render_frames
 from ..core.timeline import RenderLayer
 from .background import BackgroundRunner
@@ -26,6 +27,7 @@ class PreviewRequest:
     layers: tuple[RenderLayer, ...]
     frames: Sequence[int]
     catalog: SpriteCatalog
+    alignment: Alignment
     highlight_key: str | None = None
 
 
@@ -70,6 +72,7 @@ class PreviewService(QObject):
                 request.frames,
                 request.catalog,
                 self._cache,
+                alignment=request.alignment,
                 highlight_key=request.highlight_key,
                 is_cancelled=cancel.is_set,
                 on_warning=warnings.append,

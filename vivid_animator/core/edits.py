@@ -9,7 +9,9 @@ from typing import Any
 
 from .model import (
     OBJECT_COLORS,
+    Alignment,
     Animation,
+    FileNaming,
     GameVersion,
     Layer,
     LayerSettings,
@@ -388,8 +390,10 @@ def _new_profile_name(project: Project, name: str) -> str:
 # --- Версії гри ---
 
 
-def new_version(name: str, path: str) -> GameVersion:
-    return GameVersion(new_id(), name, path)
+def new_version(name: str, path: str, like: GameVersion | None = None) -> GameVersion:
+    """Нова версія з правилами `like`: здебільшого це та сама гра."""
+    version = GameVersion(new_id(), name, path)
+    return replace(version, naming=like.naming, alignment=like.alignment) if like else version
 
 
 def add_version(project: Project, version: GameVersion) -> Project:
@@ -397,9 +401,19 @@ def add_version(project: Project, version: GameVersion) -> Project:
 
 
 def update_version(project: Project, version_id: str, name: str, path: str) -> Project:
-    updated = GameVersion(version_id, name, path)
+    return _update_versions(project, {version_id}, name=name, path=path)
+
+
+def set_version_rules(
+    project: Project, version_ids: Collection[str], naming: FileNaming, alignment: Alignment
+) -> Project:
+    return _update_versions(project, version_ids, naming=naming, alignment=alignment)
+
+
+def _update_versions(project: Project, ids: Collection[str], **changes: Any) -> Project:
     return replace(
-        project, versions=tuple(updated if v.id == version_id else v for v in project.versions)
+        project,
+        versions=tuple(replace(v, **changes) if v.id in ids else v for v in project.versions),
     )
 
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .catalog import SpriteCatalog, SpriteFile
-from .model import BASE_RULE, Layer, SortingRule, SpriteObject
+from .model import BASE_RULE, DEFAULT_NAMING, FileNaming, Layer, Project, SortingRule, SpriteObject
+from .naming import is_part_end
 
 
 @dataclass(frozen=True)
@@ -28,13 +30,14 @@ def detect_layers(
     його лише за увімкненого `allow_duplicates`.
     """
     files = catalog.files()
+    naming = catalog.naming
     assigned: set[SpriteFile] = set()
     last_frame = -1
     result = []
 
     for obj in objects:
         excluded = [part.strip().lower() for part in obj.exclusions.split(",") if part.strip()]
-        matches_pattern = re.compile(fnmatch.translate(obj.pattern.lower())).match
+        matches_pattern = _pattern_matcher(obj.pattern)
         layers = [
             layer for layer in obj.layers if not any(e in layer.key.lower() for e in excluded)
         ]
@@ -44,7 +47,7 @@ def detect_layers(
         for file in files:
             if file in assigned and not obj.allow_duplicates:
                 continue
-            filename = file.path.name.lower()
+            filename = file.name.lower()
             if not matches_pattern(filename) or any(e in filename for e in excluded):
                 continue
             assigned.add(file)
@@ -52,11 +55,16 @@ def detect_layers(
             found.setdefault(file.key.lower(), file.key)
 
         layers += [
-            Layer(key=key, name=key, color=obj.color, enabled=is_visible_by_default(key, rules))
+            Layer(
+                key=key,
+                name=key,
+                color=obj.color,
+                enabled=is_visible_by_default(key, rules, naming),
+            )
             for lowered, key in found.items()
             if lowered not in known
         ]
-        layers.sort(key=lambda layer: _sort_key(layer.key, rules))
+        layers.sort(key=lambda layer: _sort_key(layer.key, rules, naming))
         result.append(replace(obj, layers=tuple(layers)))
 
     detected = tuple(result)
@@ -67,37 +75,64 @@ def detect_layers(
     )
 
 
-def is_visible_by_default(key: str, rules: tuple[SortingRule, ...]) -> bool:
-    index = _matching_rule(key, rules)
+def lost_layers(
+    project: Project, version_id: str, before: SpriteCatalog, after: SpriteCatalog
+) -> set[str]:
+    """Шари анімацій версії, які мають файли в `before`, але не матимуть в `after`."""
+    used = {
+        layer.key
+        for animation in project.animations.values()
+        if animation.version_id == version_id
+        for obj in animation.objects
+        for layer in obj.layers
+    }
+    return {key for key in used if before.frame_count(key) and not after.frame_count(key)}
+
+
+def is_visible_by_default(
+    key: str, rules: tuple[SortingRule, ...], naming: FileNaming = DEFAULT_NAMING
+) -> bool:
+    index = _matching_rule(key, rules, naming)
     return True if index is None else rules[index].visible
 
 
-def _sort_key(key: str, rules: tuple[SortingRule, ...]) -> tuple[float, int, str]:
-    index: float | None = _matching_rule(key, rules)
+def _pattern_matcher(pattern: str) -> Callable[[str], bool]:
+    """Шаблон без `*`, `?` чи `[` – це початок назви, напр. скопійований з Vivid Inspector.
+
+    Коли назва містить папки, шаблон може описувати і весь шлях, і саму назву файлу.
+    """
+    pattern = pattern.lower()
+    if not any(char in pattern for char in "*?["):
+        pattern += "*"
+    match = re.compile(fnmatch.translate(pattern)).match
+    return lambda name: bool(match(name) or match(name.rpartition("/")[2]))
+
+
+def _sort_key(
+    key: str, rules: tuple[SortingRule, ...], naming: FileNaming
+) -> tuple[float, int, str]:
+    index: float | None = _matching_rule(key, rules, naming)
     if index is None:
         base = next((i for i, rule in enumerate(rules) if rule.text == BASE_RULE), -1)
         index = base + 0.5
     return (index, len(key), key.lower())
 
 
-def _matching_rule(key: str, rules: tuple[SortingRule, ...]) -> int | None:
+def _matching_rule(key: str, rules: tuple[SortingRule, ...], naming: FileNaming) -> int | None:
     """Індекс правила з найдовшим суфіксом (за рівності – найближчим до кінця).
 
-    Суфіксом вважається текст у кінці назви або перед "_" чи цифрою:
+    Суфіксом вважається текст у кінці назви або перед розділювачем чи цифрою:
     правило "_B" підходить до "hero_B", "hero_B_over" і "hero_B2", але не до "hero_Body".
     """
-    key = key.lower()
+    lowered = key.lower()
     best: tuple[int, int] | None = None
     best_index = None
     for index, rule in enumerate(rules):
         suffix = rule.text.lower()
         if not suffix or rule.text == BASE_RULE:
             continue
-        position = key.rfind(suffix)
-        if position < 0:
-            continue
-        rest = key[position + len(suffix) :]
-        if rest and rest[0] != "_" and not rest[0].isdigit():
+        position = lowered.rfind(suffix)
+        if position < 0 or not is_part_end(key, position + len(suffix), naming):
             continue
         if best is None or (len(suffix), position) > best:
             best = (len(suffix), position)

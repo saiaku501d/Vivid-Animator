@@ -5,8 +5,11 @@ import pytest
 
 from vivid_animator.core.edits import with_all_folders
 from vivid_animator.core.model import (
+    Alignment,
     Animation,
     Document,
+    FileNaming,
+    FramePosition,
     GameVersion,
     Layer,
     LayerSettings,
@@ -22,7 +25,16 @@ from vivid_animator.storage.schema import encode
 
 DOCUMENT = Document(
     Project(
-        versions=(GameVersion("v1", "Гра", "C:/гра"),),
+        versions=(
+            GameVersion("v1", "Гра", "C:/гра"),
+            GameVersion(
+                "v2",
+                "Інша гра",
+                "D:/гра",
+                FileNaming("- ", True, FramePosition.ANYWHERE, 1, True, True, ("webp", "tga")),
+                Alignment.CENTER,
+            ),
+        ),
         profiles=("Дефолтний", "Інший"),
         folders=frozenset(
             {
@@ -290,3 +302,11 @@ def test_backups_are_spaced_out_and_rotated(tmp_path):
     ProjectRepository(tmp_path, backup_interval=timedelta(0), max_backups=3).save(DOCUMENT)
     assert len(spaced.backups()) == 3
     assert foreign.exists()
+
+
+def test_fifth_format_is_upgraded(repository):
+    """Формат, у якому правила назв файлів були однакові для всіх ігор."""
+    raw = encode(Document(Project(versions=(GameVersion("v1", "Гра", "/g"),))))
+    del raw["versions"][0]["naming"], raw["versions"][0]["alignment"]
+    write(repository, {**raw, "schema_version": 5})
+    assert repository.load().project.versions == (GameVersion("v1", "Гра", "/g"),)

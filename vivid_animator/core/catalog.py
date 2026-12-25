@@ -1,19 +1,22 @@
-"""Індекс PNG-файлів версії гри."""
+"""Індекс файлів версії гри: які шари й кадри в ній є."""
 
 from __future__ import annotations
 
-import re
+import os
 import threading
 from bisect import bisect_right
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-_FRAME_NAME = re.compile(r"(.*?)_?(\d+)\.png$", re.IGNORECASE)
+from .model import DEFAULT_NAMING, FileNaming
+from .naming import parser
 
 
 @dataclass(frozen=True)
 class SpriteFile:
     path: Path
+    name: str  # назва файлу; якщо папки входять до назви шару – шлях відносно папки гри
     key: str  # з оригінальним регістром
     frame: int
 
@@ -31,18 +34,35 @@ class Conflict:
 class SpriteCatalog:
     """Незмінний після створення, тож його можна читати з різних потоків."""
 
-    def __init__(self, root: Path, paths: list[Path], *, exists: bool = True):
+    def __init__(
+        self,
+        root: Path,
+        names: Iterable[str],
+        naming: FileNaming = DEFAULT_NAMING,
+        *,
+        exists: bool = True,
+    ):
+        """`names` – шляхи всіх файлів папки відносно `root`, з "/" між частинами."""
         self.root = root
+        self.naming = naming
         self.exists = exists
-        self.total_files = len(paths)
+        self._names = tuple(names)
         self._frames: dict[str, dict[int, SpriteFile]] = {}
+        self.total_files = 0
+        unrecognized: list[str] = []
         shadowed: dict[tuple[str, int], list[Path]] = {}
 
-        for path in paths:
-            match = _FRAME_NAME.match(path.name)
-            if not match:
+        rules = parser(naming)
+        for relative in self._names:
+            if not rules.accepts(relative):
                 continue
-            file = SpriteFile(path, match[1], int(match[2]))
+            self.total_files += 1
+            name = relative if naming.use_folders else relative.rpartition("/")[2]
+            parsed = rules.parse(name)
+            if parsed is None:
+                unrecognized.append(relative)
+                continue
+            file = SpriteFile(root / relative, name, *parsed)
             frames = self._frames.setdefault(file.key.lower(), {})
             if file.frame in frames:
                 shadowed.setdefault((file.key.lower(), file.frame), []).append(
@@ -50,6 +70,7 @@ class SpriteCatalog:
                 )
             frames[file.frame] = file
 
+        self.unrecognized = tuple(unrecognized)
         self._sorted_frames = {key: sorted(frames) for key, frames in self._frames.items()}
         self.conflicts = tuple(
             Conflict(key, frame, self._frames[key][frame].path, tuple(ignored))
@@ -57,10 +78,25 @@ class SpriteCatalog:
         )
 
     @classmethod
-    def scan(cls, root: Path) -> SpriteCatalog:
+    def scan(cls, root: Path, naming: FileNaming = DEFAULT_NAMING) -> SpriteCatalog:
         if not root.is_dir():
-            return cls(root, [], exists=False)
-        return cls(root, list(root.rglob("*.png")))
+            return cls(root, [], naming, exists=False)
+        return cls(root, _file_names(root), naming)
+
+    def with_naming(self, naming: FileNaming) -> SpriteCatalog:
+        """Ті самі файли, прочитані за іншими правилами, без звертання до диска."""
+        return SpriteCatalog(self.root, self._names, naming, exists=self.exists)
+
+    @property
+    def layer_count(self) -> int:
+        return len(self._frames)
+
+    def layers(self) -> list[list[SpriteFile]]:
+        """Файли кожного шару за порядком кадрів."""
+        return [
+            [self._frames[key][frame] for frame in frames]
+            for key, frames in self._sorted_frames.items()
+        ]
 
     def files(self) -> list[SpriteFile]:
         return [file for frames in self._frames.values() for file in frames.values()]
@@ -82,21 +118,34 @@ class SpriteCatalog:
 
 
 class CatalogCache:
-    """Пам'ятає проіндексовані папки, щоб не сканувати їх щоразу. Потокобезпечний."""
+    """Пам'ятає проіндексовані папки, щоб не сканувати їх щоразу. Потокобезпечний.
+
+    Для папки зберігається один індекс – за правилами, з якими її читали востаннє.
+    """
 
     def __init__(self) -> None:
         self._catalogs: dict[str, SpriteCatalog] = {}
         self._lock = threading.Lock()
 
-    def get(self, path: str) -> SpriteCatalog | None:
+    def get(self, path: str, naming: FileNaming) -> SpriteCatalog | None:
         with self._lock:
-            return self._catalogs.get(path)
+            catalog = self._catalogs.get(path)
+        return catalog if catalog and catalog.naming == naming else None
 
-    def scan(self, path: str) -> SpriteCatalog:
-        catalog = SpriteCatalog.scan(Path(path))
+    def scan(self, path: str, naming: FileNaming) -> SpriteCatalog:
+        catalog = SpriteCatalog.scan(Path(path), naming)
         with self._lock:
             self._catalogs[path] = catalog
         return catalog
 
-    def get_or_scan(self, path: str) -> SpriteCatalog:
-        return self.get(path) or self.scan(path)
+    def get_or_scan(self, path: str, naming: FileNaming) -> SpriteCatalog:
+        return self.get(path, naming) or self.scan(path, naming)
+
+
+def _file_names(root: Path) -> Iterable[str]:
+    """Файли папки та вкладених у неї: "Hero/Run/01.png"."""
+    for folder, _, names in os.walk(root):
+        relative = Path(folder).relative_to(root).as_posix()
+        prefix = "" if relative == "." else f"{relative}/"
+        for name in names:
+            yield prefix + name

@@ -6,6 +6,7 @@ from PyQt6.QtCore import QEvent, QSignalBlocker, Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox
 
+from ..core.model import MAX_FRAMES
 from ..core.timeline import detected_frame_count
 from ..services.workspace import Workspace
 from .dialogs.assign_tags import edit_tags
@@ -45,7 +46,7 @@ class AnimationSettingsPanel(QGroupBox):
         self._duration.setSuffix(" мс")
         self._duration.valueChanged.connect(lambda value: update(duration_ms=value))
 
-        self._frames = CounterBox(1, 1000)
+        self._frames = CounterBox(1, MAX_FRAMES)
         self._frames.valueChanged.connect(lambda value: update(frames_count=value))
         self._detected = QLabel()
         self._detected.setStyleSheet("color: gray; font-style: italic;")

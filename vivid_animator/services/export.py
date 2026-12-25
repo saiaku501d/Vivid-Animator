@@ -81,9 +81,10 @@ class ExportService(QObject):
                 path = export_animation(
                     animation,
                     self._output_dir / file_name,
-                    self._catalogs.get_or_scan(version.path),
+                    self._catalogs.get_or_scan(version.path, version.naming),
                     self._cache,
                     still=allow_still and animation.single_frame,
+                    alignment=version.alignment,
                     is_cancelled=cancel.is_set,
                     on_warning=lambda text, name=name: self.message.emit(f"{text} [{name}]"),
                 )
