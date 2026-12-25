@@ -37,6 +37,7 @@ class LayerTree(DropTree):
     layer_moved = pyqtSignal(object, int, int)  # NodePath, об'єкт, позиція
     layer_detached = pyqtSignal(object, int)  # NodePath, позиція
     overrides_cleared = pyqtSignal(object)  # NodePath
+    settings_requested = pyqtSignal(object)  # NodePath об'єкта або шару
 
     def __init__(self, *, background: bool = False) -> None:
         super().__init__()
@@ -96,11 +97,16 @@ class LayerTree(DropTree):
     def _find_again(
         self, path: NodePath | None, objects: Sequence[SpriteObject]
     ) -> NodePath | None:
-        """Де тепер вибраний вузол: перенесений шукаємо за тотожністю, змінений – на його місці."""
+        """Де тепер вибраний вузол.
+
+        Перенесений шукаємо за тотожністю, змінений – на його місці. Шар, перенесений в
+        інший об'єкт, міг ще й отримати власні налаштування – тоді за назвою файлів.
+        """
         if path is None:
             return None
         node = _node(self._objects, path)
         same_place = None
+        same_files = []
         for i, obj in enumerate(objects):
             candidates = [(NodePath(i), obj)]
             candidates += [(NodePath(i, j), layer) for j, layer in enumerate(obj.layers)]
@@ -109,6 +115,10 @@ class LayerTree(DropTree):
                     return candidate_path
                 if candidate_path == path and candidate.name == node.name:
                     same_place = candidate_path
+                if path.layer is not None and getattr(candidate, "key", None) == node.key:
+                    same_files.append(candidate_path)
+        if same_place is None and len(same_files) == 1:
+            return same_files[0]
         return same_place
 
     def _path(self, item: QTreeWidgetItem) -> NodePath:
@@ -134,13 +144,31 @@ class LayerTree(DropTree):
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         item = self.itemAt(event.pos())
         path = self._path(item) if item else None
-        if path is None or path.layer is None:
+        if path is None:
             return
         menu = QMenu(self)
-        reset = menu.addAction("↩️ Скинути власні налаштування шару")
-        reset.setEnabled(bool(_node(self._objects, path).overrides))
-        if menu.exec(event.globalPos()) is reset:
-            self.overrides_cleared.emit(path)
+        for text, action, enabled in self.context_actions(path):
+            entry = menu.addAction(text)
+            entry.setEnabled(enabled)
+            entry.triggered.connect(lambda checked, action=action: action())
+        menu.exec(event.globalPos())
+
+    def context_actions(self, path: NodePath) -> list[tuple[str, Callable[[], None], bool]]:
+        """(текст, дія, чи доступна) для меню вузла."""
+        owner = NodePath(path.object)
+        actions = [("📦 Налаштування об'єкта…", lambda: self.settings_requested.emit(owner), True)]
+        if path.layer is not None:
+            has_own = bool(_node(self._objects, path).overrides)
+            actions = [
+                ("✏️ Налаштування шару…", lambda: self.settings_requested.emit(path), True),
+                (
+                    "↩️ Успадкувати все від об'єкта",
+                    lambda: self.overrides_cleared.emit(path),
+                    has_own,
+                ),
+                *actions,
+            ]
+        return actions
 
     def plan_drop(self, item: QTreeWidgetItem | None, where: Where) -> Callable[[], None] | None:
         source = self.selected_path()

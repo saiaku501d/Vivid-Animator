@@ -1,5 +1,6 @@
 import itertools
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -57,16 +58,19 @@ def test_move_layer_within_object(position, expected):
     assert [layer.key for layer in moved[0].layers] == expected
 
 
-def test_layer_moved_to_another_object_inherits_its_settings_but_keeps_own():
-    objects = (obj("a", "x", opacity=80, offset_x=5), obj("b", opacity=20, offset_x=7))
-    own = Layer(key="x", name="x", overrides={"offset_x": 99})
-    objects = edits.replace_object(objects, 0, SpriteObject("a", "a*", layers=(own,)))
+def test_layer_moved_to_another_object_keeps_its_look():
+    """І власні значення, і успадковані від старого об'єкта лишаються з шаром."""
+    old = obj("a", "x", opacity=80, offset_x=5, offset_y=3)
+    own = replace(old.layers[0], overrides={"offset_x": 99, "mirrored": False})
+    objects = (replace(old, layers=(own,)), obj("b", opacity=20, offset_x=7, offset_y=3))
 
     moved = edits.move_layer(objects, NodePath(0, 0), 1, 0)
 
     assert shape(moved) == [("a", []), ("b", ["x"])]
-    settings = moved[1].layers[0].effective_settings(moved[1].settings)
-    assert (settings.opacity, settings.offset_x) == (20, 99)
+    layer = moved[1].layers[0]
+    assert layer.effective_settings(moved[1].settings) == own.effective_settings(old.settings)
+    # Однакове в обох об'єктах (зсув Y) шар успадковує й далі – тепер від нового.
+    assert layer.overrides == {"offset_x": 99, "mirrored": False, "opacity": 80}
 
 
 def test_detached_layer_keeps_its_look_including_opacity():

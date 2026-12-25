@@ -49,6 +49,7 @@ from vivid_animator.ui.counter_box import CounterBox
 from vivid_animator.ui.dialogs import tags
 from vivid_animator.ui.dialogs.assign_tags import AssignTagsDialog
 from vivid_animator.ui.dialogs.distribute import DistributeDialog
+from vivid_animator.ui.dialogs.layer import LayerDialog
 from vivid_animator.ui.dialogs.move import MoveDialog
 from vivid_animator.ui.dialogs.save_animation import with_extension
 from vivid_animator.ui.dialogs.sprite_object import SpriteObjectDialog
@@ -640,6 +641,8 @@ def undoable_actions(app):
         ("Пошук шарів", lambda: app.find_layers()),
         ("Видимість", lambda: workspace.set_node_enabled(NodePath(0, 1), False)),
         ("Переміщення", lambda: workspace.move_layer(NodePath(0, 1), 0, 0)),
+        ("Налаштування шару", lambda: workspace.set_overrides(NodePath(0, 0), {"opacity": 5})),
+        ("Скидання налаштувань шару", lambda: workspace.set_overrides(NodePath(0, 0), {})),
         ("Відокремлення шару", lambda: workspace.detach_layer(NodePath(0, 0), 2)),
         ("Переміщення", lambda: workspace.move_object(2, 0)),
         ("Видалення", lambda: workspace.remove_node(NodePath(0, 0))),
@@ -1369,6 +1372,117 @@ def test_scan_of_another_version_does_not_cancel_layer_search(app, tmp_path, mon
     wait_until(lambda: any("Проіндексовано файлів: 0" in message for message in app.messages))
     release[workspace.version.path].set()
     wait_until(lambda: app.layers() == [["hero_B", "hero_J"]])
+
+
+# --- Власні налаштування шарів ---
+
+
+@pytest.fixture
+def layer_dialog(monkeypatch):
+    """Вікно налаштувань шару: дію `edit` виконує користувач, потім натискає OK."""
+
+    class Shown:
+        edit, dialog = None, None
+
+        def exec(self, dialog):
+            self.dialog = dialog
+            self.edit(dialog._form)
+            dialog.accept()
+            return dialog.result()
+
+    shown = Shown()
+    monkeypatch.setattr(LayerDialog, "exec", lambda dialog: shown.exec(dialog))
+    return shown
+
+
+def test_layer_has_its_own_settings(app, layer_dialog):
+    """Подвійне клацання по шару змінює лише цей шар, а не весь об'єкт."""
+    app.add_ready_animation()
+    workspace = app.workspace
+    hero = workspace.animation.objects[0]
+    workspace.replace_object(0, replace(hero, settings=LayerSettings(opacity=60, offset_y=2)))
+
+    def move_right(form):
+        assert form.settings() == LayerSettings(opacity=60, offset_y=2)  # успадковане видно
+        form._fields["offset_x"].editor.setValue(5)
+
+    layer_dialog.edit = move_right
+    row = app.tree.visualItemRect(app.tree.topLevelItem(0).child(1)).center()
+    for click in (QTest.mouseClick, QTest.mouseDClick):
+        click(app.tree.viewport(), Qt.MouseButton.LeftButton, pos=row)
+    wait_until(lambda: workspace.undo_label == "Налаштування шару")
+    first, second = workspace.animation.objects[0].layers
+    assert (first.overrides, second.overrides) == ({}, {"offset_x": 5})
+    assert workspace.animation.objects[0].settings == LayerSettings(opacity=60, offset_y=2)
+    assert "власні: зсув X 5" in app.tree_rows()[0][1]
+
+    # Власне значення важливіше за нове значення об'єкта, решта змінюється разом з ним.
+    hero = workspace.animation.objects[0]
+    workspace.replace_object(0, replace(hero, settings=LayerSettings(opacity=30, offset_x=-9)))
+    hero = workspace.animation.objects[0]
+    assert hero.layers[1].effective_settings(hero.settings) == LayerSettings(opacity=30, offset_x=5)
+
+
+def test_layer_settings_return_to_inherited(app, layer_dialog):
+    app.add_ready_animation()
+    workspace = app.workspace
+    workspace.set_overrides(NodePath(0, 0), {"offset_x": 5, "opacity": 10, "mirrored": True})
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(0))
+
+    def reset_one(form):
+        assert form._fields["offset_x"].label.font().bold()
+        assert not form._fields["offset_y"].label.font().bold()
+        form._resets["offset_x"].click()
+        assert not form._resets["offset_x"].isEnabled()
+
+    layer_dialog.edit = reset_one
+    app.click("Редагувати")
+    layer = workspace.animation.objects[0].layers[0]
+    assert layer.overrides == {"opacity": 10, "mirrored": True}
+
+    layer_dialog.edit = lambda form: form.reset_all()
+    app.click("Редагувати")
+    assert workspace.animation.objects[0].layers[0].overrides == {}
+
+    # Значення, встановлене навмисно, лишається власним, навіть якщо в об'єкта таке саме.
+    def set_same(form):
+        form._fields["opacity"].editor.setValue(50)
+        form._fields["opacity"].editor.setValue(100)
+
+    layer_dialog.edit = set_same
+    app.click("Редагувати")
+    assert workspace.animation.objects[0].layers[0].overrides == {"opacity": 100}
+
+
+def test_moved_layer_keeps_look_and_selection(app):
+    app.add_ready_animation(pattern="hero_B")
+    workspace = app.workspace
+    workspace.replace_object(
+        0, replace(workspace.animation.objects[0], settings=LayerSettings(opacity=40))
+    )
+    workspace.add_object(SpriteObject("інший", "hero_J"))
+    app.find_layers()
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(0))
+    workspace.move_layer(NodePath(0, 0), 1, 0)
+    assert workspace.animation.objects[1].layers[0].overrides == {"opacity": 40}
+    assert app.tree.selected_path() == NodePath(1, 0)
+
+
+def test_layer_menu(app):
+    app.add_ready_animation()
+    workspace = app.workspace
+
+    def available(path):
+        return [text[text.index(" ") + 1 :] for text, _, on in app.tree.context_actions(path) if on]
+
+    assert available(NodePath(0)) == ["Налаштування об'єкта…"]
+    assert available(NodePath(0, 0)) == ["Налаштування шару…", "Налаштування об'єкта…"]
+    workspace.set_overrides(NodePath(0, 0), {"opacity": 5})
+    (reset,) = (
+        action for text, action, _ in app.tree.context_actions(NodePath(0, 0)) if "все" in text
+    )
+    reset()
+    assert workspace.animation.objects[0].layers[0].overrides == {}
 
 
 # --- Фон ---

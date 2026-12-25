@@ -7,7 +7,9 @@ from functools import partial
 from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from ..core.edits import NodePath
 from ..services.workspace import Workspace
+from .dialogs.layer import LayerDialog
 from .dialogs.sprite_object import SpriteObjectDialog
 from .helpers import make_button
 from .layer_tree import LayerTree
@@ -29,7 +31,10 @@ class LayersPanel(QWidget):
         self._tree.object_moved.connect(edit(workspace.move_object))
         self._tree.layer_moved.connect(edit(workspace.move_layer))
         self._tree.layer_detached.connect(edit(workspace.detach_layer))
-        self._tree.overrides_cleared.connect(edit(workspace.clear_overrides))
+        self._tree.overrides_cleared.connect(
+            lambda path: workspace.set_overrides(path, {}, background=background)
+        )
+        self._tree.settings_requested.connect(self._edit_node)
         self._tree.itemSelectionChanged.connect(self._on_selection_changed)
         self._tree.itemDoubleClicked.connect(lambda: QTimer.singleShot(0, self._edit))
 
@@ -92,16 +97,21 @@ class LayersPanel(QWidget):
             self._workspace.add_object(dialog.result_object(), background=self._is_background)
 
     def _edit(self) -> None:
-        """Для шару відкриває налаштування його об'єкта."""
         path = self._tree.selected_path()
-        if path is None:
+        if path is not None:
+            self._edit_node(path)
+
+    def _edit_node(self, path: NodePath) -> None:
+        """Налаштування об'єкта або, якщо вибрано шар, лише цього шару."""
+        obj, where = self._objects()[path.object], {"background": self._is_background}
+        if path.layer is None:
+            dialog = SpriteObjectDialog(self, obj, **where)
+            if dialog.exec():
+                self._workspace.replace_object(path.object, dialog.result_object(), **where)
             return
-        obj = self._objects()[path.object]
-        dialog = SpriteObjectDialog(self, obj, background=self._is_background)
+        dialog = LayerDialog(self, obj.layers[path.layer], obj, **where)
         if dialog.exec():
-            self._workspace.replace_object(
-                path.object, dialog.result_object(), background=self._is_background
-            )
+            self._workspace.set_overrides(path, dialog.overrides(), **where)
 
     def _delete(self) -> None:
         path = self._tree.selected_path()

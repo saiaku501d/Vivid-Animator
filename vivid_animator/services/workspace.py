@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Hashable, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -491,10 +491,13 @@ class Workspace(QObject):
             "Видалення", lambda objects: edits.remove_node(objects, path), background
         )
 
-    def clear_overrides(self, path: NodePath, *, background: bool = False) -> None:
+    def set_overrides(
+        self, path: NodePath, overrides: Mapping[str, Any], *, background: bool = False
+    ) -> None:
+        """Власні налаштування шару, напр. `{"offset_x": 5}`; порожньо – усе від об'єкта."""
         self._edit_objects(
-            "Скидання налаштувань шару",
-            lambda objects: edits.clear_overrides(objects, path),
+            "Налаштування шару" if overrides else "Скидання налаштувань шару",
+            lambda objects: edits.set_overrides(objects, path, overrides),
             background,
         )
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from .model import (
     OBJECT_COLORS,
+    SETTING_NAMES,
     Alignment,
     Animation,
     Background,
@@ -491,9 +492,9 @@ def set_node_enabled(objects: Objects, path: NodePath, enabled: bool) -> Objects
     return _update_layer(objects, path, lambda layer: replace(layer, enabled=enabled))
 
 
-def clear_overrides(objects: Objects, path: NodePath) -> Objects:
-    """Скидає власні налаштування шару: далі він повністю успадковує об'єкт."""
-    return _update_layer(objects, path, lambda layer: replace(layer, overrides={}))
+def set_overrides(objects: Objects, path: NodePath, overrides: Mapping[str, Any]) -> Objects:
+    """Замінює власні налаштування шару; решту він успадковує від об'єкта."""
+    return _update_layer(objects, path, lambda layer: replace(layer, overrides=dict(overrides)))
 
 
 def remove_node(objects: Objects, path: NodePath) -> Objects:
@@ -510,11 +511,25 @@ def move_object(objects: Objects, source: int, target: int) -> Objects:
 
 
 def move_layer(objects: Objects, source: NodePath, target_object: int, position: int) -> Objects:
-    """Переносить шар у `target_object` перед шаром, що стояв на місці `position`."""
+    """Переносить шар у `target_object` перед шаром, що стояв на місці `position`.
+
+    Вигляд шару не змінюється: успадковане від старого об'єкта, що в новому інше,
+    стає власним.
+    """
     if target_object == source.object and source.layer < position:
         position -= 1
+    old_settings = objects[source.object].settings
     objects, layer = _take_layer(objects, source)
     target = objects[target_object]
+    settings = layer.effective_settings(old_settings)
+    own = {
+        name: value
+        for name in SETTING_NAMES
+        if (value := getattr(settings, name)) != getattr(target.settings, name)
+        or name in layer.overrides
+    }
+    if own != layer.overrides:
+        layer = replace(layer, overrides=own)
     layers = (*target.layers[:position], layer, *target.layers[position:])
     return replace_object(objects, target_object, replace(target, layers=layers))
 
