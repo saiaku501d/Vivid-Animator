@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Збирання анімацій з окремих шарів і кадрів"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["PyQt6>=6.5", "Pillow>=10.1"]
+dependencies = ["PyQt6>=6.5", "Pillow>=10.1", "av>=14.2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.8"]

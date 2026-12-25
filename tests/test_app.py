@@ -7,10 +7,12 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QColorDialog,
     QFileDialog,
     QLineEdit,
     QMessageBox,
@@ -377,15 +379,16 @@ def test_export_to_a_chosen_place_happens_once(app, save_dialog, tmp_path):
     assert save_dialog.initial_filter == "GIF (*.gif)"
 
     save_dialog.path = desktop / "для чату"  # без розширення, з іншим типом файлу
-    save_dialog.chosen_filter = "WEBP (*.webp)"
+    save_dialog.chosen_filter = "WebP (*.webp)"
     app.click("Зберегти як")
     assert exported(app) == []
     assert (desktop / "для чату.webp").exists()
-    assert save_dialog.suggested == desktop / "Анім.Дія.gif"  # відкрилася та сама папка
+    assert save_dialog.suggested == desktop / "Анім.Дія.gif"  # та сама папка
 
     save_dialog.path = ""  # скасовано
     app.click("Зберегти як")
     assert not app.exporter.is_running
+    assert save_dialog.suggested == desktop / "Анім.Дія.webp"  # і той самий тип файлу
 
     app.click("Зібрати ПОТОЧНУ")
     assert exported(app) == ["Анім.Дія.gif"]
@@ -421,7 +424,34 @@ def test_impossible_place_is_reported(app, save_dialog):
     ],
 )
 def test_file_type_in_the_save_dialog(name, picked, expected):
-    assert with_extension(Path(name), "webp", picked) == Path(expected)
+    assert with_extension(Path(name), "webp", picked, ("webp", "gif")) == Path(expected)
+
+
+def test_video_asks_for_a_background(app, save_dialog, monkeypatch):
+    colors = [QColor("#112233"), QColor()]  # другий – вікно закрили без вибору
+    asked = []
+
+    def choose(initial, parent, title):
+        asked.append(initial.name())
+        return colors[len(asked) - 1]
+
+    monkeypatch.setattr(QColorDialog, "getColor", choose)
+    app.add_ready_animation()
+    save_dialog.path = app.data_dir / "відео.mp4"
+    app.click("Зберегти як")
+    wait_until(lambda: not app.exporter.is_running)
+    assert save_dialog.path.exists()
+
+    save_dialog.path = app.data_dir / "друге.mp4"
+    app.click("Зберегти як")
+    assert asked == ["#ffffff", "#112233"]
+    assert not app.exporter.is_running and not save_dialog.path.exists()
+    assert save_dialog.suggested.name == "hero.mp4"
+
+    app.workspace.update_animation(single_frame=True)  # один кадр – це вже не відео
+    save_dialog.path = ""
+    app.click("Зберегти як")
+    assert save_dialog.suggested.name == "hero_frame0.webp"
 
 
 def test_minimal_size_is_shown_exported_and_remembered(app, game):

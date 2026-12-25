@@ -5,9 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt6.QtCore import QSignalBlocker, QStandardPaths
-from PyQt6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QHBoxLayout,
+    QProgressBar,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..core.exporting import export_file_name, safe_file_names
+from ..core.exporting import EXPORTERS, export_file_name, exporter_for, safe_file_names
 from ..core.model import FULL_SIZE, Trimming
 from ..services.export import ExportService
 from ..services.workspace import Workspace
@@ -28,10 +37,12 @@ class ExportBar(QWidget):
         super().__init__()
         self._workspace = workspace
         self._exporter = exporter
-        # Де востаннє зберігали в обране місце; звичайна папка експорту від цього не міняється.
+        # Як востаннє зберігали в обране місце; звичайного експорту це не стосується.
         self._last_folder = Path(
             QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
         )
+        self._last_extension: str | None = None
+        self._background = "#FFFFFF"
 
         self._trim = QCheckBox("✂️ Мінімальний розмір")
         self._trim.setToolTip(
@@ -110,6 +121,7 @@ class ExportBar(QWidget):
             allow_still=True,
             trimming=workspace.session.trimming,
             target=target,
+            background=self._background,
         )
 
     def _start_elsewhere(self) -> None:
@@ -122,7 +134,24 @@ class ExportBar(QWidget):
             still=animation.single_frame,
             trimming=FULL_SIZE,
         )
-        target = ask_save_path(self, self._last_folder / file_name)
-        if target:
-            self._last_folder = target.parent
-            self._start(target)
+        types = {
+            exporter.extension: exporter.title
+            for exporter in EXPORTERS.values()
+            if not (exporter.is_video and animation.single_frame)
+        }
+        suggested = self._last_folder / file_name
+        if self._last_extension in types:
+            suggested = suggested.with_suffix(f".{self._last_extension}")
+        target = ask_save_path(self, suggested, types)
+        if target is None:
+            return
+        if exporter_for(target).is_video:
+            color = QColorDialog.getColor(
+                QColor(self._background), self, "Колір тла: у відео немає прозорості"
+            )
+            if not color.isValid():
+                return
+            self._background = color.name()
+        self._last_folder = target.parent
+        self._last_extension = target.suffix[1:].lower()
+        self._start(target)

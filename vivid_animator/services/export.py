@@ -46,12 +46,14 @@ class ExportService(QObject):
         allow_still: bool,
         trimming: Trimming = FULL_SIZE,
         target: Path | None = None,
+        background: str = "#FFFFFF",
     ) -> None:
         """Експортує анімації проєкту з указаними id.
 
         `allow_still` – чи зважати на «Режим одного кадру». Масовий експорт
         завжди зберігає анімації повністю.
-        `target` – файл для єдиної анімації замість звичайного місця.
+        `target` – файл для єдиної анімації замість звичайного місця, `background` –
+        колір її тла, якщо тип файлу не має прозорості.
         """
         if self.is_running or not animation_ids:
             return
@@ -60,7 +62,13 @@ class ExportService(QObject):
         self.progress.emit(0, len(animation_ids))
         self._runner.submit(
             lambda: self._export_all(
-                project, tuple(animation_ids), allow_still, trimming, target, self._cancel
+                project,
+                tuple(animation_ids),
+                allow_still,
+                trimming,
+                target,
+                background,
+                self._cancel,
             ),
             on_done=self._on_done,
             on_error=self._on_error,
@@ -76,6 +84,7 @@ class ExportService(QObject):
         allow_still: bool,
         trimming: Trimming,
         target: Path | None,
+        background: str,
         cancel: threading.Event,
     ) -> tuple[int, int]:
         """Працює у фоновому потоці. Повертає (збережено, пропущено)."""
@@ -104,6 +113,7 @@ class ExportService(QObject):
                     still=still,
                     alignment=version.alignment,
                     trimming=trimming,
+                    background=background,
                     is_cancelled=cancel.is_set,
                     on_warning=lambda text, name=name: self.message.emit(f"{text} [{name}]"),
                 )

@@ -1,4 +1,8 @@
+import sys
+
+import av
 import pytest
+from av.video.reformatter import ColorRange, Colorspace
 from PIL import Image, ImageSequence
 
 from vivid_animator.core.catalog import SpriteCatalog
@@ -77,6 +81,64 @@ def test_extension_defines_the_format(game, tmp_path):
         assert image.format == "GIF"
     with pytest.raises(ExportError):
         export_animation(animation, tmp_path / "a.txt", catalog, ImageCache(), still=False)
+
+
+def read_video(path):
+    """Кадри в RGB і тривалість у мілісекундах."""
+    with av.open(str(path)) as container:
+        assert not container.streams.audio  # інакше Telegram покаже відео, а не «гіфку»
+        (stream,) = container.streams.video
+        codec = stream.codec_context
+        assert (codec.name, codec.pix_fmt) == ("h264", "yuv420p")
+        assert (codec.colorspace, codec.color_range) == (Colorspace.ITU709, ColorRange.MPEG)
+        rgb = {
+            "format": "rgb24",
+            "src_colorspace": Colorspace.ITU709,
+            "dst_colorspace": Colorspace.ITU709,
+            "src_color_range": ColorRange.MPEG,
+            "dst_color_range": ColorRange.JPEG,
+        }
+        frames = [frame.reformat(**rgb).to_image() for frame in container.decode(stream)]
+        return frames, round(stream.duration * stream.time_base * 1000)
+
+
+def is_close(color, expected):
+    return all(abs(a - b) <= 4 for a, b in zip(color, expected, strict=True))
+
+
+def test_mp4_for_telegram(game, tmp_path):
+    game("canvas", 1, size=(65, 41), color=(0, 0, 0, 0))
+    game("x", [0, 2], size=(21, 20), color=(200, 40, 60, 255))
+    animation = Animation(
+        name="a",
+        frames_count=4,
+        duration_ms=70,
+        objects=(SpriteObject("o", "*", layers=(Layer("canvas", "canvas"), Layer("x", "x"))),),
+    )
+    path = tmp_path / "а.mp4"
+    catalog = SpriteCatalog.scan(game.root)
+    export_animation(animation, path, catalog, ImageCache(), still=False, background="#2040C0")
+
+    frames, duration = read_video(path)
+    assert (len(frames), duration) == (4, 4 * 70)
+    assert frames[0].size == (66, 42)  # парні сторони
+    background, sprite = (32, 64, 192), (200, 40, 60)
+    for index, center in enumerate((sprite, background, sprite, background)):
+        assert is_close(frames[index].getpixel((32, 32)), center), index
+        assert is_close(frames[index].getpixel((5, 5)), background)
+        assert is_close(frames[index].getpixel((65, 41)), background)
+
+    with pytest.raises(ExportError):
+        export_animation(animation, path, catalog, ImageCache(), still=True)
+
+
+def test_missing_video_package_is_explained(game, tmp_path, monkeypatch):
+    """Після оновлення програми пакета ще може не бути; решта форматів має працювати."""
+    monkeypatch.setitem(sys.modules, "av", None)
+    game("x", 1)
+    assert export(game, tmp_path).exists()
+    with pytest.raises(ExportError, match="pip install"):
+        export(game, tmp_path, export_format="mp4")
 
 
 def test_nothing_to_export(game, tmp_path):
