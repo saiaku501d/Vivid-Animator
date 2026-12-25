@@ -19,6 +19,8 @@ from vivid_animator.services.preview import PreviewService
 from vivid_animator.services.workspace import Workspace
 from vivid_animator.storage.repository import ProjectRepository
 from vivid_animator.ui import animations_panel, helpers
+from vivid_animator.ui.animation_settings import CounterBox
+from vivid_animator.ui.edit_menu import EditMenu
 from vivid_animator.ui.layer_tree import LayerTree, Where, plan_drop
 from vivid_animator.ui.main_window import MainWindow
 from vivid_animator.ui.preview_panel import PreviewPanel
@@ -60,6 +62,22 @@ class App:
         self.workspace.add_object(SpriteObject(name, pattern))
         self.workspace.find_layers()
         wait_until(lambda: any(o.layers for o in self.workspace.animation.objects))
+
+    def find_layers(self):
+        self.workspace.find_layers()
+        wait_until(lambda: not self.workspace.is_scanning)
+
+    def select_and_delete(self, name):
+        self.workspace.select_animation(name)
+        self.workspace.delete_animation()
+
+    def check_consistent(self):
+        """Вікно показує саме те, що є в проєкті."""
+        workspace, animation = self.workspace, self.workspace.animation
+        assert workspace.session.profile in workspace.project.profiles
+        assert workspace.version is None or workspace.version in workspace.project.versions
+        rows = [len(row) for row in self.tree_rows()]
+        assert rows == [len(o.layers) for o in (animation.objects if animation else ())]
 
     def layers(self):
         return [[layer.key for layer in o.layers] for o in self.workspace.animation.objects]
@@ -256,6 +274,156 @@ def test_save_failure_is_reported_and_retried(app, monkeypatch):
         assert not app.workspace.save()
     assert app.workspace.save()
     assert "x" in app.repository.load().project.animations
+
+
+# --- Скасування дій ---
+
+
+def undoable_actions(app):
+    """Кожна дія, що змінює проєкт, з її очікуваною назвою в меню."""
+    workspace = app.workspace
+    first = workspace.project.versions[0].id
+    return [
+        ("Нова анімація", lambda: workspace.add_animation("a")),
+        ("Новий об'єкт", lambda: workspace.add_object(SpriteObject("hero", "hero*"))),
+        ("Пошук шарів", lambda: app.find_layers()),
+        ("Зміна об'єкта", lambda: workspace.replace_object(0, SpriteObject("x", "hero*"))),
+        ("Новий об'єкт", lambda: workspace.add_object(SpriteObject("hero", "hero*"))),
+        ("Пошук шарів", lambda: app.find_layers()),
+        ("Видимість", lambda: workspace.set_node_enabled(NodePath(0, 1), False)),
+        ("Переміщення", lambda: workspace.move_layer(NodePath(0, 1), 0, 0)),
+        ("Відокремлення шару", lambda: workspace.detach_layer(NodePath(0, 0), 2)),
+        ("Переміщення", lambda: workspace.move_object(2, 0)),
+        ("Видалення", lambda: workspace.remove_node(NodePath(0, 0))),
+        ("Тривалість кадру", lambda: workspace.update_animation(duration_ms=55)),
+        ("Формат експорту", lambda: workspace.update_animation(export_format="gif")),
+        ("Нова версія гри", lambda: workspace.add_version("Друга", str(app.data_dir))),
+        ("Версія анімації", lambda: workspace.select_version(first)),
+        ("Зміна версії гри", lambda: workspace.update_version("Т", str(app.data_dir / "game"))),
+        ("Видалення версії гри", lambda: workspace.delete_version()),
+        ("Дублювання анімації", lambda: workspace.duplicate_animation("b")),
+        ("Перейменування анімації", lambda: workspace.rename_animation("c")),
+        ("Новий профіль", lambda: workspace.add_profile("Другий")),
+        ("Перейменування профілю", lambda: workspace.rename_profile("Третій")),
+        ("Словник підписів", lambda: workspace.set_naming_rules({"_J": "куртка"})),
+        ("Правила сортування", lambda: workspace.set_sorting_rules((SortingRule("_J"),))),
+        ("Видалення профілю", lambda: workspace.delete_profile()),
+        ("Видалення анімації", lambda: app.select_and_delete("a")),
+    ]
+
+
+def test_every_action_is_one_undo_step(app):
+    workspace = app.workspace
+    history = []
+    for label, action in undoable_actions(app):
+        before = workspace.project
+        action()
+        assert workspace.undo_label == label
+        assert workspace.project != before, label
+        history.append((label, before, workspace.project))
+
+    for label, before, _ in reversed(history):
+        assert workspace.undo_label == label
+        workspace.undo()
+        assert workspace.project == before, label
+        assert workspace.redo_label == label
+        app.check_consistent()
+
+    for label, _, after in history:
+        workspace.redo()
+        assert workspace.project == after, label
+        app.check_consistent()
+    assert workspace.redo_label is None
+
+
+def test_undo_returns_to_the_place_of_the_edit(app):
+    workspace = app.workspace
+    workspace.add_animation("a")
+    workspace.rename_animation("b")
+    workspace.add_profile("Інший")
+    workspace.select_profile("Дефолтний")
+
+    workspace.undo()  # профіль зникає, вибір повертається до моменту перед його створенням
+    assert (workspace.animation_name, workspace.session.profile) == ("b", "Дефолтний")
+    workspace.undo()
+    assert workspace.animation_name == "a"
+    workspace.redo()
+    assert workspace.animation_name == "b"
+
+
+def test_navigation_and_empty_edits_do_not_affect_history(app):
+    workspace = app.workspace
+    workspace.add_animation("a")
+    workspace.add_animation("b")
+    workspace.undo()
+    workspace.select_animation("a")
+    workspace.set_naming_rules({})  # OK у діалозі без жодної зміни
+    assert (workspace.undo_label, workspace.redo_label) == ("Нова анімація", "Нова анімація")
+    workspace.update_animation(duration_ms=70)
+    assert workspace.redo_label is None
+
+
+def test_quick_counter_changes_are_one_step(app, monkeypatch):
+    now = 0.0
+    monkeypatch.setattr("vivid_animator.core.history.time.monotonic", lambda: now)
+    workspace = app.workspace
+    workspace.add_animation("a")
+    for value in (101, 102, 103):
+        now += 0.5
+        workspace.update_animation(duration_ms=value)
+    now += 5
+    workspace.update_animation(duration_ms=200)
+    workspace.update_animation(frames_count=3)
+
+    seen = []
+    while workspace.undo_label != "Нова анімація":
+        workspace.undo()
+        seen.append((workspace.animation.duration_ms, workspace.animation.frames_count))
+    assert seen == [(200, 1), (103, 1), (100, 1)]
+
+
+def test_undone_state_is_saved(app):
+    app.workspace.add_animation("a")
+    app.workspace.save()
+    app.workspace.undo()
+    app.workspace.save()
+    assert dict(app.repository.load().project.animations) == {}
+
+
+def test_shortcuts_work_even_with_counter_focused(app):
+    """Лічильник Qt перехоплює Ctrl+Z, навіть коли скасовувати в ньому нічого."""
+    app.workspace.add_animation("a")
+    spin = app.window.findChildren(CounterBox)[0]
+    app.window.activateWindow()
+    spin.setFocus()
+    wait_until(lambda: app.window.isActiveWindow() and spin.hasFocus())
+    QTest.keyClick(spin, Qt.Key.Key_Up)
+    assert app.workspace.animation.duration_ms == 101
+
+    control, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+    QTest.keyClick(spin, Qt.Key.Key_Z, control)
+    assert (app.workspace.animation.duration_ms, spin.value()) == (100, 100)
+    QTest.keyClick(spin, Qt.Key.Key_Y, control)
+    assert (app.workspace.animation.duration_ms, spin.value()) == (101, 101)
+    QTest.keyClick(spin, Qt.Key.Key_Z, control)
+    QTest.keyClick(spin, Qt.Key.Key_Z, control | shift)
+    assert app.workspace.animation.duration_ms == 101
+
+    spin.selectAll()
+    QTest.keyClicks(spin, "77")  # ще не застосовано – Ctrl+Z стосується тексту в полі
+    QTest.keyClick(spin, Qt.Key.Key_Z, control)
+    assert app.workspace.animation.duration_ms == 101
+    assert app.workspace.undo_label == "Тривалість кадру"
+
+
+def test_menu_names_the_action(app):
+    menu = app.window.findChild(EditMenu)
+    app.workspace.add_animation("a")
+    undo, redo = menu.actions()
+    assert (undo.text(), undo.isEnabled()) == ("Скасувати: Нова анімація", True)
+    assert (redo.text(), redo.isEnabled()) == ("Повернути", False)
+    undo.trigger()
+    assert redo.text() == "Повернути: Нова анімація"
 
 
 OBJECTS = tuple(

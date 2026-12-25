@@ -2,11 +2,35 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QSignalBlocker
+from PyQt6.QtCore import QEvent, QSignalBlocker
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox
 
 from ..core.timeline import detected_frame_count
 from ..services.workspace import Workspace
+
+
+class CounterBox(QSpinBox):
+    """Лічильник, що не заважає Ctrl+Z скасовувати дії в проєкті."""
+
+    def __init__(self, minimum: int, maximum: int):
+        super().__init__()
+        self.setRange(minimum, maximum)
+        # Під час набору "120" не застосовувати проміжні "1" та "12".
+        self.setKeyboardTracking(False)
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ShortcutOverride and not self._is_typing():
+            keys = QKeySequence.StandardKey
+            if event.matches(keys.Undo) or event.matches(keys.Redo):
+                # Інакше поле забере сполучення собі, хоч скасовувати в ньому нічого.
+                event.ignore()
+                return False
+        return super().event(event)
+
+    def _is_typing(self) -> bool:
+        """Чи є в полі набраний, але ще не застосований текст."""
+        return self.cleanText() != self.textFromValue(self.value())
 
 
 class AnimationSettingsPanel(QGroupBox):
@@ -15,18 +39,18 @@ class AnimationSettingsPanel(QGroupBox):
         self._workspace = workspace
         update = workspace.update_animation
 
-        self._duration = _spin(10, 5000)
+        self._duration = CounterBox(10, 5000)
         self._duration.setSuffix(" мс")
         self._duration.valueChanged.connect(lambda value: update(duration_ms=value))
 
-        self._frames = _spin(1, 1000)
+        self._frames = CounterBox(1, 1000)
         self._frames.valueChanged.connect(lambda value: update(frames_count=value))
         self._detected = QLabel()
         self._detected.setStyleSheet("color: gray; font-style: italic;")
 
         self._single = QCheckBox("Режим одного кадру")
         self._single.toggled.connect(lambda on: update(single_frame=on))
-        self._target = _spin(0, 0)
+        self._target = CounterBox(0, 0)
         self._target.setPrefix("Кадр: ")
         self._target.valueChanged.connect(lambda value: update(target_frame=value))
 
@@ -68,14 +92,6 @@ class AnimationSettingsPanel(QGroupBox):
         catalog = self._workspace.catalog
         found = detected_frame_count(animation, catalog) if catalog else "…"
         self._detected.setText(f"(Знайдено кадрів: {found})")
-
-
-def _spin(minimum: int, maximum: int) -> QSpinBox:
-    spin = QSpinBox()
-    spin.setRange(minimum, maximum)
-    # Під час набору "120" не застосовувати проміжні "1" та "12".
-    spin.setKeyboardTracking(False)
-    return spin
 
 
 def _show_value(spin: QSpinBox, value: int) -> None:

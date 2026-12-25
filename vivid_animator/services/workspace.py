@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from dataclasses import replace
 from typing import Any
 
@@ -16,6 +16,7 @@ from ..core import edits
 from ..core.catalog import CatalogCache, SpriteCatalog
 from ..core.detection import detect_layers
 from ..core.edits import EditError, NodePath
+from ..core.history import Entry, History, Snapshot
 from ..core.model import (
     Animation,
     Document,
@@ -30,6 +31,16 @@ from .background import BackgroundRunner
 
 _SAVE_DELAY_MS = 400
 _MAX_LISTED_CONFLICTS = 5
+
+_ANIMATION_FIELD_LABELS = {
+    "duration_ms": "Тривалість кадру",
+    "frames_count": "Кількість кадрів",
+    "single_frame": "Режим одного кадру",
+    "target_frame": "Вибір кадру",
+    "export_format": "Формат експорту",
+}
+# Лічильники змінюють по одиниці, тож серія швидких змін – це одна дія.
+_COUNTER_FIELDS = {"duration_ms", "frames_count", "target_frame"}
 
 
 class Workspace(QObject):
@@ -50,6 +61,7 @@ class Workspace(QObject):
         self._project = document.project
         self._session = document.session
         self._animation_name: str | None = None
+        self._history = History()
         self._scans_in_progress: set[str] = set()
         self._scans_to_repeat: set[str] = set()
         self._detect_after_scan: tuple[str, str] | None = None  # (шлях, анімація)
@@ -97,6 +109,29 @@ class Workspace(QObject):
     @property
     def is_scanning(self) -> bool:
         return self.version is not None and self.version.path in self._scans_in_progress
+
+    # --- Скасування дій ---
+
+    @property
+    def undo_label(self) -> str | None:
+        """Назва дії, яку скасує `undo`; None – скасовувати нічого."""
+        return self._history.undo_label
+
+    @property
+    def redo_label(self) -> str | None:
+        return self._history.redo_label
+
+    def undo(self) -> None:
+        entry = self._history.undo()
+        if entry:
+            self._restore(entry.before)
+            self.message.emit(f"↩️ Скасовано: {entry.label}")
+
+    def redo(self) -> None:
+        entry = self._history.redo()
+        if entry:
+            self._restore(entry.after)
+            self.message.emit(f"↪️ Повернуто: {entry.label}")
 
     # --- Збереження ---
 
@@ -172,23 +207,31 @@ class Workspace(QObject):
         self.message.emit(f"✅ Анімацію '{name}' переміщено до профілю '{profile}'.")
 
     def update_animation(self, **changes: Any) -> None:
+        """Змінює поля анімації, напр. `update_animation(duration_ms=80)`."""
         self._require_animation()
+        name = self._animation_name
+        is_counter = changes.keys() <= _COUNTER_FIELDS
         self._commit(
-            "Параметри анімації",
-            edits.update_animation(self._project, self._animation_name, **changes),
+            ", ".join(_ANIMATION_FIELD_LABELS[field] for field in changes),
+            edits.update_animation(self._project, name, **changes),
+            merge_key=(name, *changes) if is_counter else None,
         )
 
     # --- Профілі ---
 
     def add_profile(self, name: str) -> None:
-        self._commit("Новий профіль", edits.add_profile(self._project, name))
-        self.select_profile(name.strip())
+        self._commit(
+            "Новий профіль",
+            edits.add_profile(self._project, name),
+            session=replace(self._session, profile=name.strip()),
+        )
 
     def rename_profile(self, new_name: str) -> None:
-        old = self._session.profile
-        project = edits.rename_profile(self._project, old, new_name)
-        self._session = replace(self._session, profile=new_name.strip())
-        self._commit("Перейменування профілю", project)
+        self._commit(
+            "Перейменування профілю",
+            edits.rename_profile(self._project, self._session.profile, new_name),
+            session=replace(self._session, profile=new_name.strip()),
+        )
 
     def delete_profile(self) -> None:
         self._commit(
@@ -198,16 +241,27 @@ class Workspace(QObject):
     # --- Версії гри ---
 
     def select_version(self, version_id: str) -> None:
-        self._session = replace(self._session, version_id=version_id)
+        """Перемикає версію: у вибраної анімації – це правка, інакше лише навігація."""
+        session = replace(self._session, version_id=version_id)
         if self._animation_name is None:
+            self._session = session
             self._notify()
         else:
-            self.update_animation(version_id=version_id)
+            self._commit(
+                "Версія анімації",
+                edits.update_animation(self._project, self._animation_name, version_id=version_id),
+                session=session,
+            )
 
     def add_version(self, name: str, path: str) -> None:
+        """Додає версію й одразу перемикає на неї вибрану анімацію."""
         version = edits.new_version(name, path)
-        self._commit("Нова версія гри", edits.add_version(self._project, version))
-        self.select_version(version.id)
+        project = edits.add_version(self._project, version)
+        if self._animation_name is not None:
+            project = edits.update_animation(project, self._animation_name, version_id=version.id)
+        self._commit(
+            "Нова версія гри", project, session=replace(self._session, version_id=version.id)
+        )
 
     def update_version(self, name: str, path: str) -> None:
         if self.version:
@@ -362,7 +416,9 @@ class Workspace(QObject):
         changes: dict[str, Any] = {"objects": result.objects}
         if result.frames_count:
             changes["frames_count"] = result.frames_count
-        self.update_animation(**changes)
+        self._commit(
+            "Пошук шарів", edits.update_animation(self._project, self._animation_name, **changes)
+        )
         self.message.emit(
             f"✅ Шари знайдено та відсортовано! Кадрів у системі: {result.frames_count or 0}."
         )
@@ -374,15 +430,37 @@ class Workspace(QObject):
             raise EditError("Спочатку оберіть анімацію.")
         return self.animation
 
-    def _commit(self, label: str, project: Project, *, select: str | None = None) -> None:
-        """Єдина точка, через яку змінюється проєкт.
+    def _commit(
+        self,
+        label: str,
+        project: Project,
+        *,
+        select: str | None = None,
+        session: Session | None = None,
+        merge_key: Hashable | None = None,
+    ) -> None:
+        """Єдина точка, через яку змінюється проєкт. Один виклик – один крок Ctrl+Z.
 
-        Для Ctrl+Z досить складати сюди `(label, self._project)` у стек перед
-        заміною, а скасування – це заміна проєкту на верхній елемент стека.
+        `select` і `session` – що відкрити після правки. Їх не можна міняти
+        до виклику, інакше скасування поверне не туди, де була правка.
         """
+        before = self._snapshot()
         self._project = project
         if select is not None:
             self._animation_name = select
+        if session is not None:
+            self._session = session
+        self._fix_session()
+        self._history.record(Entry(label, before, self._snapshot()), merge_key=merge_key)
+        self._notify()
+
+    def _snapshot(self) -> Snapshot:
+        return Snapshot(self._project, self._session, self._animation_name)
+
+    def _restore(self, snapshot: Snapshot) -> None:
+        self._project = snapshot.project
+        self._session = snapshot.session
+        self._animation_name = snapshot.animation_name
         self._fix_session()
         self._notify()
 

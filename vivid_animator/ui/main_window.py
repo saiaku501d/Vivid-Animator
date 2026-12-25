@@ -10,6 +10,7 @@ from ..services.preview import PreviewService
 from ..services.workspace import Workspace
 from .animation_settings import AnimationSettingsPanel
 from .animations_panel import AnimationsPanel
+from .edit_menu import EditMenu
 from .export_bar import ExportBar
 from .helpers import confirm
 from .layers_panel import LayersPanel
@@ -25,6 +26,8 @@ class MainWindow(QMainWindow):
         self._exporter = exporter
         self.setWindowTitle("Менеджер Анімацій (Сортування та Експорт)")
         self.resize(1300, 800)
+
+        self.menuBar().addMenu(EditMenu(workspace, self))
 
         self._log = QTextEdit()
         self._log.setReadOnly(True)
