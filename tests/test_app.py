@@ -7,11 +7,11 @@ import time
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PyQt6.QtWidgets import QApplication, QLineEdit, QMessageBox, QPushButton
 
 from vivid_animator import bootstrap
-from vivid_animator.core.edits import NodePath
-from vivid_animator.core.model import SortingRule, SpriteObject
+from vivid_animator.core.edits import Items, NodePath
+from vivid_animator.core.model import Location, SortingRule, SpriteObject
 from vivid_animator.core.rendering import ImageCache
 from vivid_animator.services.background import BackgroundRunner
 from vivid_animator.services.export import ExportService
@@ -20,6 +20,10 @@ from vivid_animator.services.workspace import Workspace
 from vivid_animator.storage.repository import ProjectRepository
 from vivid_animator.ui import animations_panel, helpers
 from vivid_animator.ui.animation_settings import CounterBox
+from vivid_animator.ui.animation_tree import AnimationTree
+from vivid_animator.ui.animations_panel import AnimationsPanel
+from vivid_animator.ui.dialogs.distribute import DistributeDialog
+from vivid_animator.ui.dialogs.move import MoveDialog
 from vivid_animator.ui.edit_menu import EditMenu
 from vivid_animator.ui.layer_tree import LayerTree, Where, plan_drop
 from vivid_animator.ui.main_window import MainWindow
@@ -48,12 +52,14 @@ class App:
             source.message.connect(self.messages.append)
         self.window = MainWindow(self.workspace, PreviewService(self.runner, cache), self.exporter)
         self.tree = self.window.findChild(LayerTree)
+        self.animations = self.window.findChild(AnimationTree)
         self.preview = self.window.findChild(PreviewPanel)
         self.workspace.start()
         self.window.show()
 
-    def click(self, text):
-        buttons = [b for b in self.window.findChildren(QPushButton) if text in b.text()]
+    def click(self, text, within=MainWindow):
+        panel = self.window if within is MainWindow else self.window.findChild(within)
+        buttons = [b for b in panel.findChildren(QPushButton) if text in b.text()]
         assert len(buttons) == 1, f"{text}: {len(buttons)}"
         QTest.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
 
@@ -68,8 +74,34 @@ class App:
         wait_until(lambda: not self.workspace.is_scanning)
 
     def select_and_delete(self, name):
-        self.workspace.select_animation(name)
-        self.workspace.delete_animation()
+        self.workspace.select_animation(self.id_of(name))
+        self.workspace.delete_items(Items((self.workspace.animation_id,)))
+
+    def id_of(self, name):
+        (found,) = (id for id, a in self.workspace.project.animations.items() if a.name == name)
+        return found
+
+    def names(self):
+        return sorted(
+            self.workspace.project.full_name(a) for a in self.workspace.project.animations.values()
+        )
+
+    def rows(self):
+        """Видимі рядки списку анімацій з відступами."""
+        tree, result = self.animations, []
+        item = tree.topLevelItem(0)
+        while item is not None:
+            depth, parent = 0, item.parent()
+            while parent is not None:
+                depth, parent = depth + 1, parent.parent()
+            result.append("  " * depth + item.text(0))
+            item = tree.itemBelow(item)
+        return result
+
+    def add_animations(self, *names):
+        for name in names:
+            self.workspace.add_animation(name)
+        self.workspace.select_animation(None)
 
     def check_consistent(self):
         """Вікно показує саме те, що є в проєкті."""
@@ -137,7 +169,8 @@ def test_from_empty_project_to_exported_file(app, answer):
 
     app.window.close()
     saved = json.loads((app.data_dir / "animations_db.json").read_text("utf-8"))
-    assert saved["animations"]["Ходьба"]["frames_count"] == 4
+    (animation,) = saved["animations"].values()
+    assert (animation["name"], animation["frames_count"]) == ("Ходьба", 4)
 
 
 def test_creating_renaming_and_deleting_profiles(app, answer):
@@ -154,9 +187,9 @@ def test_creating_renaming_and_deleting_profiles(app, answer):
     assert app.workspace.animation is None
 
     app.workspace.select_profile("Дефолтний")
-    app.workspace.select_animation("hero")
+    app.workspace.select_animation(app.id_of("hero"))
     app.workspace.rename_profile("Головний")
-    assert app.workspace.animation_name == "hero"
+    assert app.workspace.animation.name == "hero"
     QTest.mouseClick(delete, Qt.MouseButton.LeftButton)
     assert app.workspace.project.profiles == ("Інший",)
     assert dict(app.workspace.project.animations) == {}
@@ -168,7 +201,7 @@ def test_duplicate_name_shows_warning(app, answer, monkeypatch):
     app.workspace.add_animation("a")
     answer("a")
     app.click("Нова")
-    assert warnings == ["Така анімація вже існує!"]
+    assert warnings == ["Анімація «a» уже існує (профіль «Дефолтний»)."]
 
 
 def test_checkbox_toggles_layer_and_preview_follows(app):
@@ -199,11 +232,11 @@ def test_switching_animations_restores_each_ones_settings(app):
     app.add_ready_animation("a")
     app.workspace.add_animation("b")
     app.workspace.update_animation(duration_ms=333, export_format="gif")
-    app.workspace.select_animation("a")
+    app.workspace.select_animation(app.id_of("a"))
     assert app.workspace.animation.duration_ms == 100
-    app.workspace.select_animation("b")
+    assert app.workspace.animation.export_format == "webp"
+    app.workspace.select_animation(app.id_of("b"))
     assert app.workspace.animation.duration_ms == 333
-    assert app.workspace.project.animations["a"].export_format == "webp"
 
 
 def test_new_files_are_found_without_restart(app, game):
@@ -273,7 +306,7 @@ def test_save_failure_is_reported_and_retried(app, monkeypatch):
         patch.setattr(app.repository, "save", lambda document: (_ for _ in ()).throw(OSError("!")))
         assert not app.workspace.save()
     assert app.workspace.save()
-    assert "x" in app.repository.load().project.animations
+    assert [a.name for a in app.repository.load().project.animations.values()] == ["x"]
 
 
 # --- Скасування дій ---
@@ -283,6 +316,10 @@ def undoable_actions(app):
     """Кожна дія, що змінює проєкт, з її очікуваною назвою в меню."""
     workspace = app.workspace
     first = workspace.project.versions[0].id
+
+    def folder(*path):
+        return Location(workspace.session.profile, path)
+
     return [
         ("Нова анімація", lambda: workspace.add_animation("a")),
         ("Новий об'єкт", lambda: workspace.add_object(SpriteObject("hero", "hero*"))),
@@ -303,12 +340,18 @@ def undoable_actions(app):
         ("Видалення версії гри", lambda: workspace.delete_version()),
         ("Дублювання анімації", lambda: workspace.duplicate_animation("b")),
         ("Перейменування анімації", lambda: workspace.rename_animation("c")),
+        ("Нова папка", lambda: workspace.add_folder(folder("П"))),
+        ("Перенесення", lambda: workspace.move_items(Items((app.id_of("c"),)), folder("П"))),
+        ("Перейменування папки", lambda: workspace.rename_folder(folder("П"), "Р")),
+        ("Нова анімація", lambda: workspace.add_animation("x.y", folder("Р"))),
+        ("Розкладання за назвою", lambda: workspace.distribute_by_name(".", None)),
+        ("Видалення папок", lambda: workspace.delete_items(Items(folders=(folder("Р"),)))),
         ("Новий профіль", lambda: workspace.add_profile("Другий")),
         ("Перейменування профілю", lambda: workspace.rename_profile("Третій")),
         ("Словник підписів", lambda: workspace.set_naming_rules({"_J": "куртка"})),
         ("Правила сортування", lambda: workspace.set_sorting_rules((SortingRule("_J"),))),
         ("Видалення профілю", lambda: workspace.delete_profile()),
-        ("Видалення анімації", lambda: app.select_and_delete("a")),
+        ("Видалення анімацій", lambda: app.select_and_delete("a")),
     ]
 
 
@@ -336,6 +379,185 @@ def test_every_action_is_one_undo_step(app):
     assert workspace.redo_label is None
 
 
+# --- Папки ---
+
+NAMES = ("А.Сайомі.Відпочинок", "А.Сайомі.Дім.Сон", "А.Сайомі.Дім.Їжа", "Б.Ліс", "Окрема")
+
+
+def folder(*path, profile="Дефолтний"):
+    return Location(profile, path)
+
+
+def test_distribute_dialog_shows_result_before_applying(app, monkeypatch):
+    app.add_animations(*NAMES)
+    shown = {}
+
+    def accept(dialog):
+        shown["summary"] = dialog._summary.text()
+        dialog._separator.setText("")
+        shown["ok without separator"] = dialog._ok.isEnabled()
+        dialog._separator.setText(".")
+        shown["ok"] = dialog._ok.isEnabled()
+        return True
+
+    monkeypatch.setattr(DistributeDialog, "exec", accept)
+    app.click("Розкласти за назвою")
+
+    assert "розкладено: 4, нових папок: 4." in shown["summary"]
+    assert "не зміняться" in shown["summary"]
+    assert (shown["ok without separator"], shown["ok"]) == (False, True)
+    assert app.names() == sorted(NAMES)
+    assert app.rows() == ["📁 А  (3)", "  📁 Сайомі  (3)", "📁 Б  (1)", "  Ліс", "Окрема"]
+
+
+def test_distribute_dialog_warns_about_changed_file_names(app, monkeypatch):
+    app.add_animations("А.Б", "в-г")
+    app.workspace.distribute_by_name(".", None)
+    dialog = DistributeDialog(app.window, app.workspace.project, "Дефолтний")
+    dialog._separator.setText("-")
+    assert "в-г → в.г" in dialog._summary.text()
+
+
+def test_expanded_folders_are_remembered(app):
+    app.add_animations(*NAMES)
+    app.workspace.distribute_by_name(".", None)
+    app.animations._items[folder("Б")].setExpanded(False)
+    app.animations._items[folder("А", "Сайомі")].setExpanded(True)
+    expected = ["📁 А  (3)", "  📁 Сайомі  (3)", "    📁 Дім  (2)", "    Відпочинок"]
+    assert app.rows() == [*expected, "📁 Б  (1)", "Окрема"]
+
+    app.workspace.rename_folder(folder("А"), "Я")
+    assert app.rows()[-5:-1] == ["📁 Я  (3)", *expected[1:]]
+    app.workspace.undo()
+    assert app.rows() == [*expected, "📁 Б  (1)", "Окрема"]
+
+    app.workspace.save()
+    assert app.repository.load().session.expanded == {folder("А"), folder("А", "Сайомі")}
+
+
+def test_opened_animation_is_revealed_but_its_folder_can_be_collapsed(app):
+    app.add_animations(*NAMES)
+    app.workspace.distribute_by_name(".", None)
+    app.workspace.select_animation(app.id_of("Сон"))
+    assert "      Сон" in app.rows()
+
+    app.animations._items[folder("А")].setExpanded(False)
+    app.workspace.update_animation(duration_ms=50)
+    app.workspace.add_folder(folder("В"))  # перебудовує дерево
+    assert app.workspace.animation.name == "Сон"
+    assert app.rows() == ["📁 А  (3)", "📁 Б  (1)", "  Ліс", "📁 В  (0)", "Окрема"]
+
+
+def test_search_finds_by_name_and_folder_without_changing_state(app):
+    app.add_animations(*NAMES)
+    app.workspace.distribute_by_name(".", None)
+    before = app.rows()
+    search = app.window.findChild(QLineEdit, "search")
+
+    search.setText("сайомі їжа")
+    assert app.rows() == ["📁 А  (1)", "  📁 Сайомі  (1)", "    📁 Дім  (1)", "      Їжа"]
+    app.animations._items[folder("А")].setExpanded(False)
+    search.setText("немає такого")
+    assert app.rows() == []
+    search.clear()
+    assert app.rows() == before
+
+
+def test_new_items_are_visible_even_during_search(app, answer):
+    app.add_animations("Сон", "Їжа")
+    search = app.window.findChild(QLineEdit, "search")
+    search.setText("сон")
+    app.workspace.select_animation(app.id_of("Сон"))
+
+    app.workspace.update_animation(duration_ms=50)
+    assert search.text() == "сон"  # звичайна правка пошук не скидає
+    answer("Ліс")
+    app.click("Нова")
+    assert (app.workspace.animation.name, search.text()) == ("Ліс", "")
+    assert app.animations.single_selected() == app.id_of("Ліс")
+
+    search.setText("сон")
+    assert app.workspace.animation.name == "Ліс"  # пошук не закриває відкриту
+    answer("Дім")
+    app.click("📁 Папка")
+    assert app.animations.single_selected() == folder("Дім")
+
+
+def test_renaming_folder_to_the_same_name_is_not_a_step(app):
+    app.workspace.add_folder(folder("Дім"))
+    app.workspace.rename_folder(folder("Дім"), " Дім ")
+    assert app.workspace.undo_label == "Нова папка"
+
+
+def test_several_rows_are_moved_and_deleted_together(app):
+    app.add_animations(*NAMES)
+    app.workspace.distribute_by_name(".", None)
+    app.workspace.select_animation(app.id_of("Окрема"))
+    app.animations.select([app.id_of("Ліс"), app.id_of("Окрема")])
+    app.workspace.update_animation(duration_ms=50)  # правка відкритої не скидає вибір
+    selected = app.animations.selected_items()
+    assert set(selected.animations) == {app.id_of("Ліс"), app.id_of("Окрема")}
+
+    app.animations.items_dropped.emit(selected, folder("А", "Сайомі"))
+    assert app.names() == sorted([*NAMES[:3], "А.Сайомі.Ліс", "А.Сайомі.Окрема"])
+    app.animations.select([folder("А", "Сайомі", "Дім"), app.id_of("Ліс")])
+    app.click("❌ Видалити", within=AnimationsPanel)
+    assert app.names() == ["А.Сайомі.Відпочинок", "А.Сайомі.Окрема"]
+    app.workspace.undo()
+    assert len(app.names()) == 5
+
+
+def test_new_items_appear_in_selected_folder(app, answer):
+    answer("Дім")
+    app.click("📁 Папка")
+    answer("Сон")
+    app.click("Нова")
+    assert app.workspace.animation.location == folder("Дім")
+    answer("Їжа")
+    app.click("Нова")  # вибрано анімацію – нова з'являється поруч
+    assert app.names() == ["Дім.Їжа", "Дім.Сон"]
+
+    app.animations.select([folder("Дім")])
+    assert app.workspace.animation is None
+    answer("Оселя")
+    app.click("Перейменувати")
+    assert app.animations.single_selected() == folder("Оселя")
+    assert app.names() == ["Оселя.Їжа", "Оселя.Сон"]
+
+
+def test_move_dialog_offers_other_profiles_but_not_the_folder_itself(app, monkeypatch):
+    app.add_animations(*NAMES)
+    app.workspace.distribute_by_name(".", None)
+    app.workspace.add_profile("Інший")
+    app.workspace.select_profile("Дефолтний")
+    app.animations.select([folder("А", "Сайомі")])
+    offered = []
+
+    def accept(dialog):
+        offered.extend(dialog._rows)
+        dialog._rows[folder(profile="Інший")].setSelected(True)
+        return True
+
+    monkeypatch.setattr(MoveDialog, "exec", accept)
+    app.click("Перенести")
+    assert set(offered) == {folder(), folder("А"), folder("Б"), folder(profile="Інший")}
+    assert app.rows() == ["📁 А  (0)", "📁 Б  (1)", "  Ліс", "Окрема"]
+    app.workspace.select_profile("Інший")
+    assert app.rows()[0] == "📁 Сайомі  (3)"
+
+
+def test_folder_is_exported_with_full_names(app):
+    app.add_ready_animation("А.Дім.Сон")
+    app.workspace.duplicate_animation("А.Ліс")
+    app.workspace.duplicate_animation("Б")
+    app.workspace.distribute_by_name(".", None)
+    app.animations.select([folder("А")])
+    app.window.findChild(AnimationsPanel)._export_selected()
+    wait_until(lambda: not app.exporter.is_running)
+    files = sorted(p.name for p in (app.data_dir / "export").iterdir())
+    assert files == ["А.Дім.Сон.webp", "А.Ліс.webp"]
+
+
 def test_undo_returns_to_the_place_of_the_edit(app):
     workspace = app.workspace
     workspace.add_animation("a")
@@ -344,11 +566,11 @@ def test_undo_returns_to_the_place_of_the_edit(app):
     workspace.select_profile("Дефолтний")
 
     workspace.undo()  # профіль зникає, вибір повертається до моменту перед його створенням
-    assert (workspace.animation_name, workspace.session.profile) == ("b", "Дефолтний")
+    assert (workspace.animation.name, workspace.session.profile) == ("b", "Дефолтний")
     workspace.undo()
-    assert workspace.animation_name == "a"
+    assert workspace.animation.name == "a"
     workspace.redo()
-    assert workspace.animation_name == "b"
+    assert workspace.animation.name == "b"
 
 
 def test_navigation_and_empty_edits_do_not_affect_history(app):
@@ -356,7 +578,7 @@ def test_navigation_and_empty_edits_do_not_affect_history(app):
     workspace.add_animation("a")
     workspace.add_animation("b")
     workspace.undo()
-    workspace.select_animation("a")
+    workspace.select_animation(app.id_of("a"))
     workspace.set_naming_rules({})  # OK у діалозі без жодної зміни
     assert (workspace.undo_label, workspace.redo_label) == ("Нова анімація", "Нова анімація")
     workspace.update_animation(duration_ms=70)

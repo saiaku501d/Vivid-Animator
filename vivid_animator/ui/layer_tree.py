@@ -72,7 +72,7 @@ class LayerTree(QTreeWidget):
         naming_rules: Mapping[str, str],
         catalog: SpriteCatalog | None,
     ) -> None:
-        """`owner` – назва анімації; за її зміни згорнутість і вибір скидаються."""
+        """`owner` – id анімації; за її зміни згорнутість і вибір скидаються."""
         shown = (owner, objects, naming_rules, catalog)
         if shown == self._shown:
             return

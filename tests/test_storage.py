@@ -9,6 +9,7 @@ from vivid_animator.core.model import (
     GameVersion,
     Layer,
     LayerSettings,
+    Location,
     Project,
     Session,
     SpriteObject,
@@ -20,9 +21,17 @@ DOCUMENT = Document(
     Project(
         versions=(GameVersion("v1", "Гра", "C:/гра"),),
         profiles=("Дефолтний", "Інший"),
+        folders=frozenset(
+            {
+                Location("Інший", ("А",)),
+                Location("Інший", ("А", "Б")),
+                Location("Дефолтний", ("В",)),
+            }
+        ),
         animations={
-            "Ходьба": Animation(
-                profile="Інший",
+            "id1": Animation(
+                name="Ходьба",
+                location=Location("Інший", ("А", "Б")),
                 version_id="v1",
                 export_format="gif",
                 objects=(
@@ -35,9 +44,10 @@ DOCUMENT = Document(
                 ),
             )
         },
+        name_separator="_",
         naming_rules={"_J": "куртка"},
     ),
-    Session("Інший", "v1"),
+    Session("Інший", "v1", frozenset({Location("Інший", ("А",))})),
 )
 
 OLD_SETTINGS = {
@@ -105,7 +115,8 @@ def test_old_database_is_upgraded_and_original_kept(repository):
 
     document = repository.load()
 
-    animation = document.project.animations["one"]
+    (animation,) = document.project.animations.values()
+    assert (animation.name, animation.location) == ("one", Location("Дефолтний"))
     assert document.project.version(animation.version_id).path == "/b"
     assert (animation.duration_ms, animation.export_format) == (70, "gif")
     (obj,) = animation.objects
@@ -131,7 +142,8 @@ def test_earliest_database_variants(repository):
     project = repository.load().project
     assert [v.path for v in project.versions] == ["/g"]
     assert [rule.text for rule in project.sorting_rules] == ["_B", "[БАЗА]"]
-    assert project.animations["a"].version_id == project.versions[0].id
+    (animation,) = project.animations.values()
+    assert animation.version_id == project.versions[0].id
 
 
 def test_animation_of_missing_profile_becomes_visible(repository):
@@ -139,12 +151,58 @@ def test_animation_of_missing_profile_becomes_visible(repository):
     write(repository, old)
     document = repository.load()
     assert document.project.profiles == ("Головний",)
-    assert document.project.animations["one"].profile == document.session.profile == "Головний"
+    (animation,) = document.project.animations.values()
+    assert animation.location.profile == document.session.profile == "Головний"
+
+
+def test_second_format_is_upgraded(repository):
+    """Формат, що був у програмі до появи папок."""
+    settings = {**OLD_SETTINGS}
+    layer = {"key": "x", "name": "x", "color": "#1", "enabled": True, "overrides": {"opacity": 5}}
+    obj = {
+        "name": "o", "pattern": "o*", "exclusions": "", "color": "#2", "enabled": True,
+        "allow_duplicates": False, "settings": settings, "layers": [layer],
+    }  # fmt: skip
+    animation = {
+        "profile": "Інший", "version_id": "v1", "duration_ms": 70, "frames_count": 4,
+        "single_frame": False, "target_frame": 0, "export_format": "gif", "objects": [obj],
+    }  # fmt: skip
+    write(
+        repository,
+        {
+            "schema_version": 2,
+            "versions": [{"id": "v1", "name": "Гра", "path": "/g"}],
+            "profiles": ["Дефолтний", "Інший"],
+            "naming_rules": {},
+            "sorting_rules": [{"text": "[БАЗА]", "visible": True}],
+            "animations": {"А.Б": animation, "В": {**animation, "profile": "Дефолтний"}},
+            "session": {"profile": "Інший", "version_id": "v1"},
+        },
+    )
+    original = repository.path.read_bytes()
+
+    document = repository.load()
+
+    first, second = document.project.animations.values()
+    assert (first.name, first.location) == ("А.Б", Location("Інший"))
+    assert (second.name, second.location) == ("В", Location("Дефолтний"))
+    assert first.objects[0].layers[0].overrides == {"opacity": 5}
+    assert document.project.folders == frozenset()
+    (kept,) = repository.backup_dir.glob("before_format_3_*.json")
+    assert kept.read_bytes() == original
+    assert repository.load() == document
 
 
 @pytest.mark.parametrize(
     "content",
-    ["", '{"animations": {"a"', "[]", {"schema_version": 999}, {"schema_version": 2}],
+    [
+        "",
+        '{"animations": {"a"',
+        "[]",
+        {"schema_version": 999},
+        {"schema_version": 2},
+        {"schema_version": 3},
+    ],
 )
 def test_unreadable_database_is_never_modified(repository, content):
     write(repository, content)

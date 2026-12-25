@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict
 from typing import Any
 
+from ..core.edits import with_all_folders
 from ..core.model import (
     SETTING_NAMES,
     Animation,
@@ -12,6 +14,7 @@ from ..core.model import (
     GameVersion,
     Layer,
     LayerSettings,
+    Location,
     Project,
     Session,
     SortingRule,
@@ -30,8 +33,13 @@ def encode(document: Document) -> Raw:
         "profiles": list(project.profiles),
         "naming_rules": dict(project.naming_rules),
         "sorting_rules": [asdict(rule) for rule in project.sorting_rules],
-        "animations": {name: asdict(anim) for name, anim in project.animations.items()},
-        "session": asdict(document.session),
+        "name_separator": project.name_separator,
+        "folders": _encode_locations(project.folders),
+        "animations": {id: asdict(anim) for id, anim in project.animations.items()},
+        "session": {
+            **asdict(document.session),
+            "expanded": _encode_locations(document.session.expanded),
+        },
     }
 
 
@@ -41,26 +49,47 @@ def decode(raw: Raw) -> Document:
     if not profiles:
         raise ValueError("у базі немає жодного профілю")
 
-    session = Session(**raw["session"])
-    if session.profile not in profiles:
-        session = Session(profiles[0], session.version_id)
-    if session.version_id not in {v.id for v in versions}:
-        session = Session(session.profile, versions[0].id if versions else None)
+    session = raw["session"]
+    profile, version_id = session["profile"], session["version_id"]
+    if profile not in profiles:
+        profile = profiles[0]
+    if version_id not in {v.id for v in versions}:
+        version_id = versions[0].id if versions else None
 
+    project = Project(
+        versions=versions,
+        profiles=profiles,
+        folders=frozenset(_location(folder) for folder in raw["folders"]),
+        animations={id: _animation(anim) for id, anim in raw["animations"].items()},
+        name_separator=raw["name_separator"],
+        naming_rules=dict(raw["naming_rules"]),
+        sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
+    )
     return Document(
-        project=Project(
-            versions=versions,
-            profiles=profiles,
-            animations={name: _animation(anim) for name, anim in raw["animations"].items()},
-            naming_rules=dict(raw["naming_rules"]),
-            sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
+        project=with_all_folders(project),
+        session=Session(
+            profile, version_id, frozenset(_location(folder) for folder in session["expanded"])
         ),
-        session=session,
     )
 
 
+def _encode_locations(locations: Iterable[Location]) -> list[Raw]:
+    ordered = sorted(locations, key=lambda location: (location.profile, location.path))
+    return [asdict(location) for location in ordered]
+
+
+def _location(raw: Raw) -> Location:
+    return Location(raw["profile"], tuple(raw["path"]))
+
+
 def _animation(raw: Raw) -> Animation:
-    return Animation(**{**raw, "objects": tuple(_object(obj) for obj in raw["objects"])})
+    return Animation(
+        **{
+            **raw,
+            "location": _location(raw["location"]),
+            "objects": tuple(_object(obj) for obj in raw["objects"]),
+        }
+    )
 
 
 def _object(raw: Raw) -> SpriteObject:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PyQt6.QtGui import QCloseEvent
-from PyQt6.QtWidgets import QHBoxLayout, QMainWindow, QTextEdit, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QMainWindow, QSplitter, QTextEdit, QVBoxLayout, QWidget
 
 from ..services.export import ExportService
 from ..services.preview import PreviewService
@@ -38,22 +38,29 @@ class MainWindow(QMainWindow):
         preview_panel = PreviewPanel(workspace, preview)
         layers.layer_selected.connect(preview_panel.set_selected_layer)
 
-        center = QVBoxLayout()
+        center_column = QWidget()
+        center = QVBoxLayout(center_column)
+        center.setContentsMargins(0, 0, 0, 0)
         center.addWidget(VersionBar(workspace))
         center.addWidget(AnimationSettingsPanel(workspace))
         center.addWidget(layers, 1)
 
-        right = QVBoxLayout()
+        right_column = QWidget()
+        right = QVBoxLayout(right_column)
+        right.setContentsMargins(0, 0, 0, 0)
         right.addWidget(preview_panel, 1)
         right.addWidget(ExportBar(workspace, exporter))
         right.addWidget(self._log, 1)
 
-        root = QWidget()
-        columns = QHBoxLayout(root)
-        columns.addWidget(AnimationsPanel(workspace, exporter), 1)
-        columns.addLayout(center, 2)
-        columns.addLayout(right, 2)
-        self.setCentralWidget(root)
+        columns = QSplitter()
+        columns.setContentsMargins(9, 9, 9, 9)
+        columns.setChildrenCollapsible(False)
+        widths = {AnimationsPanel(workspace, exporter): 3, center_column: 4, right_column: 4}
+        for index, (column, width) in enumerate(widths.items()):
+            columns.addWidget(column)
+            columns.setStretchFactor(index, width)
+        columns.setSizes([width * 100 for width in widths.values()])
+        self.setCentralWidget(columns)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Поле, у якому ще набирають число, застосовує його, коли втрачає фокус.

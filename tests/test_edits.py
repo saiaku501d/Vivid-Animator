@@ -1,12 +1,13 @@
 import pytest
 
 from vivid_animator.core import edits
-from vivid_animator.core.edits import EditError, NodePath
+from vivid_animator.core.edits import EditError, Items, NodePath
 from vivid_animator.core.model import (
     Animation,
     GameVersion,
     Layer,
     LayerSettings,
+    Location,
     Project,
     SpriteObject,
 )
@@ -77,39 +78,148 @@ def test_remove_node():
     assert shape(edits.remove_node(OBJECTS, NodePath(0, 1)))[0] == ("a", ["a1", "a3"])
 
 
+def animation(name="x", folder="", profile="p", **fields):
+    path = tuple(folder.split("/")) if folder else ()
+    return Animation(name=name, location=Location(profile, path), **fields)
+
+
+def project_with(*animations, folders=(), **fields):
+    fields.setdefault("profiles", ("p", "q"))
+    project = Project(
+        animations={str(i): a for i, a in enumerate(animations)},
+        folders=frozenset(Location("p", tuple(f.split("/"))) for f in folders),
+        **fields,
+    )
+    return edits.with_all_folders(project)
+
+
+def places(project):
+    """Де що лежить, напр. {"p:А/Б/назва"}; порожні папки – з косою рискою в кінці."""
+    used = {f for a in project.animations.values() for f in a.location.with_parents()}
+    empty = {f"{f.profile}:{'/'.join(f.path)}/" for f in project.folders - used}
+    return empty | {
+        f"{a.location.profile}:{'/'.join((*a.location.path, a.name))}"
+        for a in project.animations.values()
+    }
+
+
 def test_edits_do_not_touch_previous_state():
-    before = Project(animations={"x": Animation(objects=OBJECTS)})
-    after = edits.update_animation(before, "x", frames_count=9)
-    assert before.animations["x"].frames_count == 1
-    assert after.animations["x"].objects is OBJECTS
+    before = project_with(animation(objects=OBJECTS))
+    after = edits.update_animation(before, "0", frames_count=9)
+    assert before.animations["0"].frames_count == 1
+    assert after.animations["0"].objects is OBJECTS
 
 
 def test_target_frame_stays_within_animation():
-    project = Project(animations={"x": Animation(frames_count=10, target_frame=9)})
-    assert edits.update_animation(project, "x", frames_count=4).animations["x"].target_frame == 3
+    project = project_with(animation(frames_count=10, target_frame=9))
+    assert edits.update_animation(project, "0", frames_count=4).animations["0"].target_frame == 3
 
 
 @pytest.mark.parametrize("name", ["x", " x ", "", "   "])
 def test_animation_name_must_be_new_and_not_empty(name):
     with pytest.raises(EditError):
-        edits.add_animation(Project(animations={"x": Animation()}), name, Animation())
+        edits.add_animation(project_with(animation("x")), "new", animation(name))
+
+
+def test_same_short_name_is_allowed_in_another_folder_only():
+    project = project_with(animation("Сон", "Дім"))
+    project = edits.add_animation(project, "a", animation("Сон", "Ліс"))
+    assert places(project) == {"p:Дім/Сон", "p:Ліс/Сон"}
+    # Повні назви – це імена файлів експорту, тому не повторюються навіть між профілями.
+    for taken in (animation("Сон", "Дім", profile="q"), animation("Дім.Сон")):
+        with pytest.raises(EditError, match="Дім.Сон"):
+            edits.add_animation(project, "b", taken)
+
+
+def test_folder_operations():
+    project = project_with(animation("1", "А/Б"), animation("2", "А"), animation("3"))
+
+    renamed = edits.rename_folder(project, Location("p", ("А",)), " Я ")
+    assert places(renamed) == {"p:Я/Б/1", "p:Я/2", "p:3"}
+
+    project = edits.add_folder(project, Location("p", ("В",)))
+    moved = edits.move_items(
+        project, Items(("1",), (Location("p", ("А", "Б")),)), Location("p", ("В",))
+    )
+    assert places(moved) == {"p:В/Б/1", "p:В/2", "p:3", "p:А/"}
+
+    to_profile = edits.move_items(project, Items(("2",), (Location("p", ("А",)),)), Location("q"))
+    assert places(to_profile) == {"q:А/Б/1", "q:А/2", "q:3", "p:В/"}
+
+    deleted = edits.delete_items(project, Items(folders=(Location("p", ("А",)),)))
+    assert places(deleted) == {"p:3", "p:В/"}
+
+
+def test_folder_and_its_content_selected_together_move_as_one():
+    project = project_with(animation("1", "А/Б"), folders=["В"])
+    a, b = Location("p", ("А",)), Location("p", ("А", "Б"))
+    moved = edits.move_items(project, Items(("0",), (b, a)), Location("p", ("В",)))
+    assert places(moved) == {"p:В/А/Б/1"}
+
+
+def test_folders_with_same_name_merge_when_moved():
+    project = project_with(animation("1", "А/Б"), animation("2", "Б"))
+    moved = edits.move_items(project, Items(folders=(Location("p", ("А", "Б")),)), Location("p"))
+    assert places(moved) == {"p:Б/1", "p:Б/2", "p:А/"}
+
+
+def test_impossible_folder_operations():
+    project = project_with(animation("1", "А/Б"), animation("1", "В"), animation("В.1", "Г"))
+    a = Location("p", ("А",))
+    for action in (
+        lambda: edits.move_items(project, Items(folders=(a,)), a),
+        lambda: edits.move_items(project, Items(folders=(a,)), a.child("Б")),
+        lambda: edits.move_items(project, Items(("2",)), Location("p")),  # стане ще одна "В.1"
+        lambda: edits.rename_folder(project, a, "В"),
+        lambda: edits.rename_folder(project, a, "  "),
+        lambda: edits.add_folder(project, a),
+    ):
+        with pytest.raises(EditError):
+            action()
+
+
+def test_distribute_by_name_keeps_full_names():
+    names = ["Анімація.Сайомі.Відпочинок", "Анімація.Сайомі.Дім.Сон", "Анімація.Сайомі", "Інше"]
+    odd = [".початок", "кінець.", "а..б", " . "]
+    project = project_with(*(animation(name) for name in names + odd))
+
+    result = edits.distribute_by_name(project, ".")
+
+    assert places(result) == {
+        "p:Анімація/Сайомі/Відпочинок",
+        "p:Анімація/Сайомі/Дім/Сон",
+        "p:Анімація/Сайомі",  # анімація поруч з однойменною папкою
+        "p:Інше",
+        *(f"p:{name}" for name in odd),
+    }
+    full_names = [result.full_name(a) for a in result.animations.values()]
+    assert full_names == names + odd
+    assert edits.distribute_by_name(result, ".") == result
+
+
+def test_distribute_within_one_profile_and_with_other_separator():
+    project = project_with(animation("а_б"), animation("в_г", profile="q"))
+    result = edits.distribute_by_name(project, "_", "q")
+    assert places(result) == {"p:а_б", "q:в/г"}
+    assert result.full_name(result.animations["1"]) == "в_г"
+    # Папки вже є, тож новий роздільник не перейменовує те, що розкладено раніше.
+    again = edits.distribute_by_name(edits.rename_animation(result, "0", "д-е"), "-")
+    assert again.full_name(again.animations["1"]) == "в_г"
+    with pytest.raises(EditError):
+        edits.distribute_by_name(project, "")
 
 
 def test_deleting_version_moves_only_its_animations():
     versions = tuple(GameVersion(v, v, v) for v in ("v1", "v2", "v3"))
-    project = Project(
-        versions=versions,
-        animations={v.id: Animation(version_id=v.id) for v in versions},
-    )
+    project = project_with(*(animation(v.id, version_id=v.id) for v in versions), versions=versions)
     after = edits.delete_version(project, "v2")
     assert [a.version_id for a in after.animations.values()] == ["v1", "v1", "v3"]
 
 
-def test_deleting_profile_deletes_its_animations():
-    project = Project(
-        profiles=("p", "q"),
-        animations={"1": Animation(profile="p"), "2": Animation(profile="q")},
-    )
-    assert list(edits.delete_profile(project, "p").animations) == ["2"]
+def test_profile_operations_affect_folders():
+    project = project_with(animation("1", "А"), animation("2", "А", profile="q"), folders=["Б"])
+    assert places(edits.rename_profile(project, "p", "r")) == {"r:А/1", "r:Б/", "q:А/2"}
+    left = edits.delete_profile(project, "p")
+    assert places(left) == {"q:А/2"}
     with pytest.raises(EditError):
-        edits.delete_profile(edits.delete_profile(project, "p"), "q")
+        edits.delete_profile(left, "q")

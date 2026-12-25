@@ -32,7 +32,8 @@ class BackgroundRunner(QObject):
         future.add_done_callback(lambda done: self._emit_finished(done, on_done, on_error))
 
     def shutdown(self) -> None:
-        """Чекає завершення розпочатого; те, що стоїть у черзі, відкидає."""
+        """Чекає завершення розпочатого; чергу й ще не доставлені результати відкидає."""
+        self._finished.disconnect(self._deliver)
         self._executor.shutdown(wait=True, cancel_futures=True)
 
     def _emit_finished(self, future: Future, on_done: Callable, on_error: Callable) -> None:

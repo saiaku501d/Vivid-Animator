@@ -46,8 +46,4 @@ class ExportBar(QWidget):
 
     def _start(self) -> None:
         workspace = self._workspace
-        self._exporter.start(
-            workspace.project,
-            {workspace.animation_name: workspace.animation},
-            allow_still=True,
-        )
+        self._exporter.start(workspace.project, [workspace.animation_id], allow_still=True)

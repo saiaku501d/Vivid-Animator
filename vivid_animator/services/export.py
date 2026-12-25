@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
+from collections.abc import Sequence
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from ..core.catalog import CatalogCache
 from ..core.exporting import ExportError, export_animation, safe_file_names
-from ..core.model import Animation, Project
+from ..core.model import Project
 from ..core.rendering import Cancelled, ImageCache
 from .background import BackgroundRunner
 
@@ -38,21 +38,19 @@ class ExportService(QObject):
         self._cancel = threading.Event()
         self.is_running = False
 
-    def start(
-        self, project: Project, animations: Mapping[str, Animation], *, allow_still: bool
-    ) -> None:
-        """Експортує `animations`.
+    def start(self, project: Project, animation_ids: Sequence[str], *, allow_still: bool) -> None:
+        """Експортує анімації проєкту з указаними id.
 
         `allow_still` – чи зважати на «Режим одного кадру». Масовий експорт
         завжди зберігає анімації повністю.
         """
-        if self.is_running or not animations:
+        if self.is_running or not animation_ids:
             return
         self._cancel = threading.Event()
         self._set_running(True)
-        self.progress.emit(0, len(animations))
+        self.progress.emit(0, len(animation_ids))
         self._runner.submit(
-            lambda: self._export_all(project, dict(animations), allow_still, self._cancel),
+            lambda: self._export_all(project, tuple(animation_ids), allow_still, self._cancel),
             on_done=self._on_done,
             on_error=self._on_error,
         )
@@ -63,12 +61,16 @@ class ExportService(QObject):
     def _export_all(
         self,
         project: Project,
-        animations: dict[str, Animation],
+        animation_ids: Sequence[str],
         allow_still: bool,
         cancel: threading.Event,
     ) -> tuple[int, int]:
         """Працює у фоновому потоці. Повертає (збережено, пропущено)."""
         self._output_dir.mkdir(parents=True, exist_ok=True)
+        animations = {
+            project.full_name(project.animations[id]): project.animations[id]
+            for id in animation_ids
+        }
         saved = 0
         for index, (name, file_name) in enumerate(safe_file_names(list(animations)).items(), 1):
             animation = animations[name]

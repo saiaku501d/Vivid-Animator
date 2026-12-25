@@ -90,7 +90,7 @@ class ProjectRepository:
     def _upgrade_file(self, document: Document) -> None:
         """Переписує базу в новому форматі, відклавши копію старої.
 
-        Ця копія не ротується: вона потрібна, щоб повернутися до старої програми.
+        Ця копія не ротується: вона потрібна, щоб повернутися до попередньої версії програми.
         """
         try:
             self.backup_dir.mkdir(parents=True, exist_ok=True)

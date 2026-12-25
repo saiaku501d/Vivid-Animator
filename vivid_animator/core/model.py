@@ -14,6 +14,7 @@ from typing import Any
 DEFAULT_PROFILE = "Дефолтний"
 DEFAULT_COLOR = "#FFFFFF"
 DEFAULT_EXPORT_FORMAT = "webp"
+DEFAULT_NAME_SEPARATOR = "."
 
 # Місце в правилах сортування для шарів, до яких не підійшов жоден суфікс.
 BASE_RULE = "[БАЗА]"
@@ -67,8 +68,42 @@ class SpriteObject:
 
 
 @dataclass(frozen=True)
-class Animation:
+class Location:
+    """Папка в профілі. Порожній `path` – корінь профілю."""
+
     profile: str = DEFAULT_PROFILE
+    path: tuple[str, ...] = ()
+
+    @property
+    def name(self) -> str:
+        return self.path[-1] if self.path else self.profile
+
+    @property
+    def parent(self) -> Location:
+        return replace(self, path=self.path[:-1])
+
+    def child(self, name: str) -> Location:
+        return replace(self, path=(*self.path, name))
+
+    def contains(self, other: Location) -> bool:
+        """Чи є `other` цією самою папкою або вкладеною в неї."""
+        return self.profile == other.profile and other.path[: len(self.path)] == self.path
+
+    def moved(self, source: Location, target: Location) -> Location:
+        """Де опиниться ця папка, якщо `source` стане `target`."""
+        if not source.contains(self):
+            return self
+        return replace(target, path=(*target.path, *self.path[len(source.path) :]))
+
+    def with_parents(self) -> list[Location]:
+        """Папка й усі, у які вона вкладена, без кореня профілю."""
+        return [replace(self, path=self.path[: i + 1]) for i in range(len(self.path))]
+
+
+@dataclass(frozen=True)
+class Animation:
+    name: str
+    location: Location = Location()
     version_id: str | None = None
     duration_ms: int = 100
     frames_count: int = 1
@@ -99,16 +134,23 @@ class Project:
 
     versions: tuple[GameVersion, ...] = ()
     profiles: tuple[str, ...] = (DEFAULT_PROFILE,)
-    animations: Mapping[str, Animation] = field(default_factory=dict)
+    folders: frozenset[Location] = frozenset()  # усі папки, зокрема порожні
+    animations: Mapping[str, Animation] = field(default_factory=dict)  # за сталим id
+    name_separator: str = DEFAULT_NAME_SEPARATOR  # з'єднує папки й назву в повну назву
     naming_rules: Mapping[str, str] = field(default_factory=dict)
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
 
     def version(self, version_id: str | None) -> GameVersion | None:
         return next((v for v in self.versions if v.id == version_id), None)
 
-    def animation_names(self, profile: str) -> list[str]:
-        names = (name for name, anim in self.animations.items() if anim.profile == profile)
-        return sorted(names, key=str.lower)
+    def full_name(self, animation: Animation) -> str:
+        """Назва разом з папками. Унікальна в проєкті; з неї складається ім'я файлу."""
+        return self.name_separator.join((*animation.location.path, animation.name))
+
+    def animations_in(self, location: Location) -> list[str]:
+        """Id анімацій у папці та всіх вкладених, за абеткою повних назв."""
+        found = [id for id, anim in self.animations.items() if location.contains(anim.location)]
+        return sorted(found, key=lambda id: self.full_name(self.animations[id]).lower())
 
 
 @dataclass(frozen=True)
@@ -117,6 +159,7 @@ class Session:
 
     profile: str = DEFAULT_PROFILE
     version_id: str | None = None
+    expanded: frozenset[Location] = frozenset()  # розгорнуті папки
 
 
 @dataclass(frozen=True)

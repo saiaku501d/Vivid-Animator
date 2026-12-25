@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class UnsupportedSchemaError(Exception):
@@ -129,4 +129,24 @@ def _from_1_to_2(old: Raw) -> Raw:
     }
 
 
-_MIGRATIONS = {1: _from_1_to_2}
+def _from_2_to_3(old: Raw) -> Raw:
+    """Анімації отримують сталі id, а профіль стає частиною розташування в папках."""
+
+    def convert(name: str, animation: Raw) -> Raw:
+        rest = {key: value for key, value in animation.items() if key != "profile"}
+        return {"name": name, "location": {"profile": animation["profile"], "path": []}, **rest}
+
+    return {
+        **old,
+        "schema_version": 3,
+        "folders": [],
+        "name_separator": ".",
+        "animations": {
+            f"a{number}": convert(name, animation)
+            for number, (name, animation) in enumerate(old["animations"].items(), 1)
+        },
+        "session": {**old["session"], "expanded": []},
+    }
+
+
+_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3}
