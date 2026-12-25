@@ -70,6 +70,34 @@ class SpriteObject:
 
 
 @dataclass(frozen=True)
+class Background:
+    """Фон анімації: заливка, а над нею – зображення з папки фонів версії гри.
+
+    Кадр має розмір анімації, а не фону. Масштаб і зміщення стосуються всіх зображень
+    разом; кожне має ще й власні налаштування, як звичайний шар.
+    """
+
+    enabled: bool = True
+    color: str = ""  # порожньо – без заливки
+    scale: int = 100
+    offset_x: int = 0
+    offset_y: int = 0
+    objects: tuple[SpriteObject, ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.color and not self.objects
+
+    @property
+    def is_opaque(self) -> bool:
+        """Чи закриває фон увесь кадр напевно, тобто заливкою."""
+        return self.enabled and bool(self.color)
+
+
+NO_BACKGROUND = Background()
+
+
+@dataclass(frozen=True)
 class Location:
     """Папка в профілі. Порожній `path` – корінь профілю."""
 
@@ -113,6 +141,7 @@ class Animation:
     target_frame: int = 0
     export_format: str = DEFAULT_EXPORT_FORMAT
     objects: tuple[SpriteObject, ...] = ()
+    background: Background = NO_BACKGROUND
     tags: frozenset[str] = frozenset()  # лише призначені вручну; усі – `Project.tags_of`
 
     @property
@@ -131,6 +160,7 @@ class FramePosition(str, Enum):
     END = "end"  # hero_01, hero01
     START = "start"  # 01_hero
     ANYWHERE = "anywhere"  # hero_01_B: останнє число, відділене розділювачами
+    NONE = "none"  # числа – частина назви; так читаються фони
 
 
 class Alignment(str, Enum):
@@ -165,13 +195,14 @@ DEFAULT_NAMING = FileNaming()
 
 @dataclass(frozen=True)
 class GameVersion:
-    """Папка зі спрайтами певної версії гри та правила, за якими її читати."""
+    """Папки певної версії гри та правила, за якими їх читати."""
 
     id: str
     name: str
     path: str
     naming: FileNaming = DEFAULT_NAMING
     alignment: Alignment = Alignment.BOTTOM
+    backgrounds_path: str = ""  # порожньо – не вказано
 
 
 @dataclass(frozen=True)

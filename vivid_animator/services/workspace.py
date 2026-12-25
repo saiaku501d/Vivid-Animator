@@ -8,12 +8,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Hashable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from ..core import edits
-from ..core.catalog import CatalogCache, SpriteCatalog
+from ..core.catalog import (
+    CatalogCache,
+    Source,
+    SpriteCatalog,
+    background_source,
+    sprite_source,
+)
 from ..core.detection import detect_layers
 from ..core.edits import EditError, Items, NodePath
 from ..core.history import Entry, History, Snapshot
@@ -21,6 +28,7 @@ from ..core.model import (
     MAX_FRAMES,
     Alignment,
     Animation,
+    Background,
     Document,
     FileNaming,
     GameVersion,
@@ -34,9 +42,6 @@ from ..core.model import (
 from ..storage.repository import ProjectRepository
 from .background import BackgroundRunner
 
-# Папка й правила, за якими її читають: разом вони визначають індекс файлів.
-Source = tuple[str, FileNaming]
-
 _SAVE_DELAY_MS = 400
 _MAX_LISTED_CONFLICTS = 5
 
@@ -47,8 +52,15 @@ _ANIMATION_FIELD_LABELS = {
     "target_frame": "Вибір кадру",
     "export_format": "Формат експорту",
 }
+_BACKGROUND_FIELD_LABELS = {
+    "enabled": "Показ фону",
+    "color": "Заливка фону",
+    "scale": "Масштаб фону",
+    "offset_x": "Положення фону",
+    "offset_y": "Положення фону",
+}
 # Лічильники змінюють по одиниці, тож серія швидких змін – це одна дія.
-_COUNTER_FIELDS = {"duration_ms", "frames_count", "target_frame"}
+_COUNTER_FIELDS = {"duration_ms", "frames_count", "target_frame", "scale", "offset_x", "offset_y"}
 
 
 class Workspace(QObject):
@@ -69,6 +81,7 @@ class Workspace(QObject):
         self._project = document.project
         self._session = document.session
         self._animation_id: str | None = None
+        self._copied_background: Background | None = None
         self._history = History()
         self._scans_in_progress: set[Source] = set()
         self._scans_to_repeat: set[Source] = set()
@@ -112,11 +125,24 @@ class Workspace(QObject):
     @property
     def catalog(self) -> SpriteCatalog | None:
         """Файли поточної версії; None – версії немає або її ще індексують."""
-        return self.catalogs.get(*_source(self.version)) if self.version else None
+        return self.catalogs.get(*sprite_source(self.version)) if self.version else None
+
+    @property
+    def backgrounds(self) -> SpriteCatalog | None:
+        """Фони поточної версії; None – папку не вказано або її ще індексують."""
+        source = background_source(self.version) if self.version else None
+        return self.catalogs.get(*source) if source else None
 
     @property
     def is_scanning(self) -> bool:
-        return self.version is not None and _source(self.version) in self._scans_in_progress
+        return any(source in self._scans_in_progress for source in self._sources())
+
+    def _sources(self) -> list[Source]:
+        """Папки поточної версії: спрайти й, якщо вказано, фони."""
+        if self.version is None:
+            return []
+        backgrounds = background_source(self.version)
+        return [sprite_source(self.version), *([backgrounds] if backgrounds else [])]
 
     # --- Скасування дій ---
 
@@ -226,6 +252,56 @@ class Workspace(QObject):
             edits.update_animation(self._project, self._animation_id, **changes),
             merge_key=(self._animation_id, *changes) if is_counter else None,
         )
+
+    # --- Фон анімації ---
+    # Його об'єкти й шари змінюють ті самі методи, що й звичайні, з `background=True`.
+
+    def update_background(self, **changes: Any) -> None:
+        """Змінює поля фону, напр. `update_background(color="#112233")`."""
+        background = replace(self._require_animation().background, **changes)
+        is_counter = changes.keys() <= _COUNTER_FIELDS
+        self._commit(
+            ", ".join(_BACKGROUND_FIELD_LABELS[field] for field in changes),
+            edits.set_background(self._project, [self._animation_id], background),
+            merge_key=(self._animation_id, "background", *changes) if is_counter else None,
+        )
+
+    def add_background_files(self, files: Sequence[Path]) -> None:
+        """Додає зображення з папки фонів, кожне – окремим об'єктом."""
+        self._require_animation()
+        source = background_source(self.version) if self.version else None
+        if source is None:
+            raise EditError("Спочатку вкажіть папку фонів.")
+        folder, naming = source
+        try:
+            names = [file.relative_to(folder).as_posix() for file in files]
+        except ValueError:
+            raise EditError(f"Вибирайте файли з папки фонів цієї версії:\n{folder}") from None
+        self._edit_objects(
+            "Новий фон",
+            lambda objects: edits.add_background_files(objects, names, naming),
+            background=True,
+        )
+        self._rescan(source)  # файл могли покласти в папку вже після її читання
+
+    @property
+    def copied_background(self) -> Background | None:
+        return self._copied_background
+
+    def copy_background(self) -> None:
+        self._copied_background = self._require_animation().background
+        self.message.emit(
+            "📋 Фон скопійовано. Виберіть анімації чи папки та натисніть "
+            "«Вставити фон» у меню правої кнопки миші."
+        )
+
+    def paste_background(self, animation_ids: Sequence[str]) -> None:
+        """Замінює фон указаних анімацій скопійованим. Далі їхні фони незалежні."""
+        if self._copied_background is None:
+            raise EditError("Спочатку скопіюйте фон на вкладці «Фон».")
+        project = edits.set_background(self._project, animation_ids, self._copied_background)
+        self._commit("Вставлення фону", project)
+        self.message.emit(f"✅ Фон вставлено в анімації: {len(animation_ids)}")
 
     # --- Папки ---
 
@@ -349,9 +425,11 @@ class Workspace(QObject):
                 session=session,
             )
 
-    def add_version(self, name: str, path: str) -> None:
+    def add_version(self, name: str, path: str, backgrounds_path: str = "") -> None:
         """Додає версію з правилами поточної й одразу перемикає на неї вибрану анімацію."""
-        version = edits.new_version(name, path, like=self.version)
+        version = edits.new_version(
+            name, path, like=self.version, backgrounds_path=backgrounds_path
+        )
         project = edits.add_version(self._project, version)
         if self._animation_id is not None:
             project = edits.update_animation(project, self._animation_id, version_id=version.id)
@@ -359,12 +437,11 @@ class Workspace(QObject):
             "Нова версія гри", project, session=replace(self._session, version_id=version.id)
         )
 
-    def update_version(self, name: str, path: str) -> None:
+    def update_version(self, **changes: str) -> None:
+        """Змінює `name`, `path` або `backgrounds_path` поточної версії."""
         if self.version:
-            self._commit(
-                "Зміна версії гри",
-                edits.update_version(self._project, self.version.id, name, path),
-            )
+            label = "Папка фонів" if changes.keys() == {"backgrounds_path"} else "Зміна версії гри"
+            self._commit(label, edits.update_version(self._project, self.version.id, **changes))
 
     def set_version_rules(
         self, version_ids: Collection[str], naming: FileNaming, alignment: Alignment
@@ -390,81 +467,116 @@ class Workspace(QObject):
 
     # --- Об'єкти й шари ---
 
-    def add_object(self, new: SpriteObject) -> None:
-        self._edit_objects("Новий об'єкт", lambda objects: edits.add_object(objects, new))
+    # `background` – чи йдеться про фон анімації, а не про неї саму.
 
-    def replace_object(self, index: int, new: SpriteObject) -> None:
+    def add_object(self, new: SpriteObject, *, background: bool = False) -> None:
         self._edit_objects(
-            "Зміна об'єкта", lambda objects: edits.replace_object(objects, index, new)
+            "Новий об'єкт", lambda objects: edits.add_object(objects, new), background
         )
 
-    def set_node_enabled(self, path: NodePath, enabled: bool) -> None:
+    def replace_object(self, index: int, new: SpriteObject, *, background: bool = False) -> None:
         self._edit_objects(
-            "Видимість", lambda objects: edits.set_node_enabled(objects, path, enabled)
+            "Зміна об'єкта", lambda objects: edits.replace_object(objects, index, new), background
         )
 
-    def remove_node(self, path: NodePath) -> None:
-        self._edit_objects("Видалення", lambda objects: edits.remove_node(objects, path))
-
-    def clear_overrides(self, path: NodePath) -> None:
+    def set_node_enabled(self, path: NodePath, enabled: bool, *, background: bool = False) -> None:
         self._edit_objects(
-            "Скидання налаштувань шару", lambda objects: edits.clear_overrides(objects, path)
+            "Видимість",
+            lambda objects: edits.set_node_enabled(objects, path, enabled),
+            background,
         )
 
-    def move_object(self, source: int, target: int) -> None:
+    def remove_node(self, path: NodePath, *, background: bool = False) -> None:
         self._edit_objects(
-            "Переміщення", lambda objects: edits.move_object(objects, source, target)
+            "Видалення", lambda objects: edits.remove_node(objects, path), background
         )
 
-    def move_layer(self, source: NodePath, target_object: int, position: int) -> None:
+    def clear_overrides(self, path: NodePath, *, background: bool = False) -> None:
+        self._edit_objects(
+            "Скидання налаштувань шару",
+            lambda objects: edits.clear_overrides(objects, path),
+            background,
+        )
+
+    def move_object(self, source: int, target: int, *, background: bool = False) -> None:
+        self._edit_objects(
+            "Переміщення", lambda objects: edits.move_object(objects, source, target), background
+        )
+
+    def move_layer(
+        self, source: NodePath, target_object: int, position: int, *, background: bool = False
+    ) -> None:
         self._edit_objects(
             "Переміщення",
             lambda objects: edits.move_layer(objects, source, target_object, position),
+            background,
         )
 
-    def detach_layer(self, source: NodePath, target: int) -> None:
+    def detach_layer(self, source: NodePath, target: int, *, background: bool = False) -> None:
         self._edit_objects(
-            "Відокремлення шару", lambda objects: edits.detach_layer(objects, source, target)
+            "Відокремлення шару",
+            lambda objects: edits.detach_layer(objects, source, target),
+            background,
         )
 
     def _edit_objects(
         self,
         label: str,
         edit: Callable[[tuple[SpriteObject, ...]], tuple[SpriteObject, ...]],
+        background: bool,
     ) -> None:
-        objects = edit(self._require_animation().objects)
-        project = edits.update_animation(self._project, self._animation_id, objects=objects)
-        self._commit(label, project)
+        animation = self._require_animation()
+        objects = edit(animation.background.objects if background else animation.objects)
+        self._commit(label, self._with_objects(objects, background))
+
+    def _with_objects(
+        self, objects: tuple[SpriteObject, ...], background: bool, **changes: Any
+    ) -> Project:
+        if background:
+            changes["background"] = replace(self.animation.background, objects=objects)
+        else:
+            changes["objects"] = objects
+        return edits.update_animation(self._project, self._animation_id, **changes)
 
     # --- Файли гри ---
 
     def rescan(self) -> None:
-        """Перечитує папку поточної версії з диска."""
-        if self.version:
-            source = _source(self.version)
-            if source in self._scans_in_progress:
-                # Поточне сканування могло вже проминути щойно додані файли.
-                self._scans_to_repeat.add(source)
-            else:
-                self._scan(self.version)
-            self.changed.emit()
+        """Перечитує папки поточної версії з диска."""
+        for source in self._sources():
+            self._rescan(source)
 
-    def find_layers(self) -> None:
+    def find_layers(self, *, background: bool = False) -> None:
         """Оновлює список файлів і шукає шари за шаблонами об'єктів."""
         self._require_animation()
         if self.version is None:
             self.message.emit("⚠️ Спочатку оберіть версію гри.")
             return
-        self._detect_after_scan = (_source(self.version), self._animation_id)
-        self.rescan()
+        source = background_source(self.version) if background else sprite_source(self.version)
+        if source is None:
+            self.message.emit("⚠️ Спочатку вкажіть папку фонів.")
+            return
+        self._detect_after_scan = (source, self._animation_id)
+        self._rescan(source)
 
-    def _scan(self, version: GameVersion) -> None:
-        source = _source(version)
+    def _rescan(self, source: Source) -> None:
+        if source in self._scans_in_progress:
+            # Поточне сканування могло вже проминути щойно додані файли.
+            self._scans_to_repeat.add(source)
+        else:
+            self._scan(source)
+        self.changed.emit()
+
+    def _scan(self, source: Source) -> None:
+        """`source` – одна з папок поточної версії."""
         if source in self._scans_in_progress:
             return
         self._scans_in_progress.add(source)
-        self.message.emit(f"Індексація файлів з версії '{version.name}'...")
+        what = "фонів" if self._is_background(source) else "файлів"
+        self.message.emit(f"Індексація {what} з версії '{self.version.name}'...")
         self._start_scan(source)
+
+    def _is_background(self, source: Source) -> bool:
+        return self.version is not None and source == background_source(self.version)
 
     def _start_scan(self, source: Source) -> None:
         self._runner.submit(
@@ -479,17 +591,19 @@ class Workspace(QObject):
             self._start_scan(source)
             return
         self._scans_in_progress.discard(source)
-        if catalog.exists:
+        if not catalog.exists:
+            self.message.emit(f"⚠️ Папку не знайдено: {source[0]}")
+        elif self._is_background(source):
+            self.message.emit(f"✅ Проіндексовано фонів: {catalog.layer_count}.")
+        else:
             text = f"✅ Проіндексовано файлів: {catalog.total_files}, шарів: {catalog.layer_count}"
             if catalog.unrecognized:
                 text += f", без номера кадру: {len(catalog.unrecognized)}"
             self.message.emit(f"{text}.")
-        else:
-            self.message.emit(f"⚠️ Папку не знайдено: {source[0]}")
         self._report_conflicts(catalog)
 
         if self._take_detection(source) and catalog.exists:
-            self._apply_detection(catalog)
+            self._apply_detection(catalog, self._is_background(source))
         self._notify()
 
     def _on_scan_failed(self, source: Source, error: BaseException) -> None:
@@ -506,11 +620,7 @@ class Workspace(QObject):
         _, animation_id = self._detect_after_scan
         self._detect_after_scan = None
         # Поки файли читалися, могли вибрати іншу анімацію, версію або правила.
-        return (
-            self.version is not None
-            and animation_id == self._animation_id
-            and source == _source(self.version)
-        )
+        return animation_id == self._animation_id and source in self._sources()
 
     def _report_conflicts(self, catalog: SpriteCatalog) -> None:
         if not catalog.conflicts:
@@ -528,17 +638,21 @@ class Workspace(QObject):
             lines.append(f"   … та ще {len(catalog.conflicts) - _MAX_LISTED_CONFLICTS}")
         self.message.emit("\n".join(lines))
 
-    def _apply_detection(self, catalog: SpriteCatalog) -> None:
-        result = detect_layers(self.animation.objects, catalog, self._project.sorting_rules)
+    def _apply_detection(self, catalog: SpriteCatalog, background: bool) -> None:
+        animation = self.animation
+        objects = animation.background.objects if background else animation.objects
+        result = detect_layers(objects, catalog, self._project.sorting_rules)
         if not result.changed:
             self.message.emit("⚠️ Змін не виявлено (нові файли не знайдено або відфільтровано).")
             return
-        changes: dict[str, Any] = {"objects": result.objects}
+        if background:  # на тривалість анімації фон не впливає
+            self._commit("Пошук шарів фону", self._with_objects(result.objects, background))
+            self.message.emit("✅ Шари фону знайдено та відсортовано!")
+            return
+        changes = {}
         if result.frames_count:
             changes["frames_count"] = min(result.frames_count, MAX_FRAMES)
-        self._commit(
-            "Пошук шарів", edits.update_animation(self._project, self._animation_id, **changes)
-        )
+        self._commit("Пошук шарів", self._with_objects(result.objects, background, **changes))
         self.message.emit(
             f"✅ Шари знайдено та відсортовано! Кадрів у системі: {result.frames_count or 0}."
         )
@@ -623,11 +737,8 @@ class Workspace(QObject):
             self._animation_id = None
 
     def _notify(self) -> None:
-        if self.version and self.catalog is None:
-            self._scan(self.version)
+        for source in self._sources():
+            if self.catalogs.get(*source) is None:
+                self._scan(source)
         self._save_timer.start()
         self.changed.emit()
-
-
-def _source(version: GameVersion) -> Source:
-    return version.path, version.naming

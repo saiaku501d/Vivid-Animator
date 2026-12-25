@@ -118,7 +118,7 @@ def test_mp4_for_telegram(game, tmp_path):
     )
     path = tmp_path / "а.mp4"
     catalog = SpriteCatalog.scan(game.root)
-    export_animation(animation, path, catalog, ImageCache(), still=False, background="#2040C0")
+    export_animation(animation, path, catalog, ImageCache(), still=False, matte="#2040C0")
 
     frames, duration = read_video(path)
     assert (len(frames), duration) == (4, 4 * 70)

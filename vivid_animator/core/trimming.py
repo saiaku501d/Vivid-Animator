@@ -8,15 +8,27 @@ from PIL import Image
 
 from .model import Trimming
 
+Area = tuple[int, int, int, int]  # ліва, верхня, права, нижня межі
+
 
 def trim(images: Sequence[Image.Image | None], trimming: Trimming) -> list[Image.Image | None]:
-    """Обрізає порожні краї однаково для всіх кадрів, щоб рух не зсувався.
+    """Обрізає порожні краї однаково для всіх кадрів, щоб рух не зсувався."""
+    area = trim_area(images, trimming)
+    if area is None:
+        return list(images)
+    # Усе, що виходить за межі кадру, crop заповнює прозорим.
+    return [image.crop(area) if image is not None else None for image in images]
 
-    Потім доповнює до квадрата з малюнком посередині, якщо сторони не надто різні.
+
+def trim_area(images: Sequence[Image.Image | None], trimming: Trimming) -> Area | None:
+    """Що лишити від кадрів; None – обрізати не треба або нічого.
+
+    Якщо сторони не надто різні, це квадрат з малюнком посередині, тож він може
+    виходити за межі кадру.
     """
     boxes = [box for image in images if image is not None and (box := image.getbbox())]
     if not trimming.enabled or not boxes:
-        return list(images)
+        return None
     left, top = min(box[0] for box in boxes), min(box[1] for box in boxes)
     width = max(box[2] for box in boxes) - left
     height = max(box[3] for box in boxes) - top
@@ -26,6 +38,4 @@ def trim(images: Sequence[Image.Image | None], trimming: Trimming) -> list[Image
         left -= (side - width) // 2
         top -= (side - height) // 2
         width = height = side
-    # Усе, що виходить за межі кадру, crop заповнює прозорим.
-    area = (left, top, left + width, top + height)
-    return [image.crop(area) if image is not None else None for image in images]
+    return left, top, left + width, top + height

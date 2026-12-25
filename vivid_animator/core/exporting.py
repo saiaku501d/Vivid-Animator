@@ -11,9 +11,8 @@ from PIL import Image
 from .catalog import SpriteCatalog
 from .formats import EXPORTERS, ExportError, exporter_for
 from .model import FULL_SIZE, Alignment, Animation, Trimming
-from .rendering import ImageCache, render_frames
-from .timeline import visible_layers
-from .trimming import trim
+from .rendering import ImageCache
+from .scene import render_scene, scene_of
 
 
 def export_file_name(base: str, animation: Animation, *, still: bool, trimming: Trimming) -> str:
@@ -35,29 +34,23 @@ def export_animation(
     still: bool,
     alignment: Alignment = Alignment.BOTTOM,
     trimming: Trimming = FULL_SIZE,
-    background: str = "#FFFFFF",
+    backgrounds: SpriteCatalog | None = None,
+    matte: str = "#FFFFFF",
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
 ) -> None:
     """Експортує анімацію (або її вибраний кадр, якщо `still`) у файл `path`.
 
-    Формат визначає розширення; `background` – колір тла, якщо він не має прозорості.
+    Формат визначає розширення. `backgrounds` – файли з папки фонів, а `matte` – колір,
+    що замінить прозорість, якщо формат її не має.
     Кадри без жодного видимого шару лишаються в анімації порожніми, щоб тривалість
     і нумерація збігалися з прев'ю.
     """
     exporter = exporter_for(path)
 
     frames = [animation.target_frame] if still else range(animation.frames_count)
-    images = render_frames(
-        visible_layers(animation),
-        frames,
-        catalog,
-        cache,
-        alignment=alignment,
-        is_cancelled=is_cancelled,
-        on_warning=on_warning,
-    )
-    images = trim(images, trimming)
+    scene = scene_of(animation, catalog, backgrounds, alignment=alignment, trimming=trimming)
+    images = render_scene(scene, frames, cache, is_cancelled=is_cancelled, on_warning=on_warning)
     drawn = [image for image in images if image is not None]
     if not drawn:
         if still:
@@ -73,11 +66,11 @@ def export_animation(
     size = drawn[0].size
     filled = [image or Image.new("RGBA", size, (0, 0, 0, 0)) for image in images]
     if not exporter.transparent:
-        filled = [_on_background(image, background) for image in filled]
+        filled = [_on_matte(image, matte) for image in filled]
     exporter.save_animation(filled, path, animation.duration_ms, on_warning)
 
 
-def _on_background(image: Image.Image, color: str) -> Image.Image:
+def _on_matte(image: Image.Image, color: str) -> Image.Image:
     """Непрозора картинка з парними сторонами, яких потребує відеокодек."""
     canvas = Image.new(
         "RGBA", (image.width + image.width % 2, image.height + image.height % 2), color

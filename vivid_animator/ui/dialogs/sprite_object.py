@@ -22,7 +22,10 @@ from ..helpers import dialog_buttons
 
 
 class SpriteObjectDialog(QDialog):
-    def __init__(self, parent: QWidget, obj: SpriteObject | None = None):
+    def __init__(
+        self, parent: QWidget, obj: SpriteObject | None = None, *, background: bool = False
+    ):
+        """`background` – об'єкт фону: його зображення нерухомі, тож кадрів не вибирають."""
         super().__init__(parent)
         self.setWindowTitle("Налаштування об'єкта")
         self.setMinimumWidth(380)
@@ -31,7 +34,9 @@ class SpriteObjectDialog(QDialog):
 
         self._name = QLineEdit(self._original.name)
         self._pattern = QLineEdit(self._original.pattern)
-        self._pattern.setPlaceholderText("напр. hero_idle або *hero*_B*")
+        self._pattern.setPlaceholderText(
+            "напр. forest або Forest/*" if background else "напр. hero_idle або *hero*_B*"
+        )
         self._pattern.setToolTip(
             "* – будь-який текст. Без зірочки це початок назви,\n"
             "напр. група, скопійована з Vivid Inspector (Ctrl+C)."
@@ -59,7 +64,8 @@ class SpriteObjectDialog(QDialog):
         form.addRow("Виключення:", self._exclusions)
         form.addRow(QLabel("<hr>"))
         form.addRow("Прозорість:", self._opacity)
-        form.addRow("Діапазон кадрів:", self._range)
+        if not background:
+            form.addRow("Діапазон кадрів:", self._range)
         form.addRow("З'являється на кадрі:", self._start)
         form.addRow("Зникає на кадрі:", self._end)
         form.addRow(QLabel("<hr>"))
@@ -67,7 +73,8 @@ class SpriteObjectDialog(QDialog):
         form.addRow("Зміщення Y (вниз +, вгору -):", self._offset_y)
         form.addRow(QLabel("<hr>"))
         form.addRow("", self._mirrored)
-        form.addRow("", self._freeze)
+        if not background:
+            form.addRow("", self._freeze)
         form.addRow("", self._duplicates)
 
         layout = QVBoxLayout(self)

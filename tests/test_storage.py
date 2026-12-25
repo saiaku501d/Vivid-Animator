@@ -7,6 +7,7 @@ from vivid_animator.core.edits import with_all_folders
 from vivid_animator.core.model import (
     Alignment,
     Animation,
+    Background,
     Document,
     FileNaming,
     FramePosition,
@@ -32,8 +33,11 @@ DOCUMENT = Document(
                 "v2",
                 "Інша гра",
                 "D:/гра",
-                FileNaming("- ", True, FramePosition.ANYWHERE, 1, True, True, ("webp", "tga")),
-                Alignment.CENTER,
+                backgrounds_path="D:/фони",
+                naming=FileNaming(
+                    "- ", True, FramePosition.ANYWHERE, 1, True, True, ("webp", "tga")
+                ),
+                alignment=Alignment.CENTER,
             ),
         ),
         profiles=("Дефолтний", "Інший"),
@@ -58,6 +62,14 @@ DOCUMENT = Document(
                         settings=LayerSettings(opacity=50),
                         layers=(Layer("o_B", "o_B", overrides={"offset_x": 3}),),
                     ),
+                ),
+                background=Background(
+                    False,
+                    "#112233",
+                    80,
+                    5,
+                    -5,
+                    (SpriteObject("f", "f", layers=(Layer("f", "f"),)),),
                 ),
             )
         },
@@ -319,3 +331,19 @@ def test_sixth_format_is_upgraded(repository):
     del raw["session"]["trimming"]
     write(repository, {**raw, "schema_version": 6})
     assert repository.load() == Document()
+
+
+def test_seventh_format_is_upgraded(repository):
+    """Формат, що був до фонів."""
+    document = Document(
+        Project(versions=(GameVersion("v1", "Гра", "/g"),), animations={"a": Animation("a")})
+    )
+    raw = encode(document)
+    del raw["versions"][0]["backgrounds_path"]
+    del raw["animations"]["a"]["background"]
+    write(repository, {**raw, "schema_version": 7})
+    loaded = repository.load().project
+    assert (loaded.versions, loaded.animations) == (
+        document.project.versions,
+        document.project.animations,
+    )

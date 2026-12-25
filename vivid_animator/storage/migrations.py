@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 class UnsupportedSchemaError(Exception):
@@ -204,6 +204,21 @@ def _from_6_to_7(old: Raw) -> Raw:
     return {**old, "schema_version": 7, "session": {**old["session"], "trimming": trimming}}
 
 
+def _from_7_to_8(old: Raw) -> Raw:
+    """З'являються фони."""
+    background = {
+        "enabled": True, "color": "", "scale": 100, "offset_x": 0, "offset_y": 0, "objects": [],
+    }  # fmt: skip
+    return {
+        **old,
+        "schema_version": 8,
+        "versions": [{**version, "backgrounds_path": ""} for version in old["versions"]],
+        "animations": {
+            id: {**anim, "background": background} for id, anim in old["animations"].items()
+        },
+    }
+
+
 _MIGRATIONS = {
     1: _from_1_to_2,
     2: _from_2_to_3,
@@ -211,4 +226,5 @@ _MIGRATIONS = {
     4: _from_4_to_5,
     5: _from_5_to_6,
     6: _from_6_to_7,
+    7: _from_7_to_8,
 }

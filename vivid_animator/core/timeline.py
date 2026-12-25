@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .catalog import SpriteCatalog
@@ -19,9 +19,21 @@ class RenderLayer:
 
 def visible_layers(animation: Animation) -> tuple[RenderLayer, ...]:
     """Увімкнені шари від заднього плану до переднього."""
+    return _enabled_layers(animation.objects)
+
+
+def background_layers(animation: Animation) -> tuple[RenderLayer, ...]:
+    """Те саме для фону. Його зображення нерухомі, тож єдиний кадр видно весь час."""
+    return tuple(
+        replace(layer, settings=replace(layer.settings, freeze_last=True, frame_range=""))
+        for layer in _enabled_layers(animation.background.objects)
+    )
+
+
+def _enabled_layers(objects: tuple[SpriteObject, ...]) -> tuple[RenderLayer, ...]:
     return tuple(
         RenderLayer(layer.key.lower(), layer.effective_settings(obj.settings))
-        for obj in animation.objects
+        for obj in objects
         if obj.enabled
         for layer in obj.layers
         if layer.enabled

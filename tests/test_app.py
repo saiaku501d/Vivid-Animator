@@ -3,9 +3,11 @@
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtTest import QTest
@@ -14,18 +16,20 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QFileDialog,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
 )
 
 from vivid_animator import bootstrap
-from vivid_animator.core.edits import Items, NodePath
+from vivid_animator.core.edits import EditError, Items, NodePath
 from vivid_animator.core.model import (
     MAX_FRAMES,
     Alignment,
     FileNaming,
     FramePosition,
+    LayerSettings,
     Location,
     SortingRule,
     SpriteObject,
@@ -39,14 +43,15 @@ from vivid_animator.services.preview import PreviewService
 from vivid_animator.services.workspace import Workspace
 from vivid_animator.storage.repository import ProjectRepository
 from vivid_animator.ui import animations_panel, helpers
-from vivid_animator.ui.animation_settings import CounterBox
 from vivid_animator.ui.animation_tree import AnimationTree
 from vivid_animator.ui.animations_panel import AnimationsPanel
+from vivid_animator.ui.counter_box import CounterBox
 from vivid_animator.ui.dialogs import tags
 from vivid_animator.ui.dialogs.assign_tags import AssignTagsDialog
 from vivid_animator.ui.dialogs.distribute import DistributeDialog
 from vivid_animator.ui.dialogs.move import MoveDialog
 from vivid_animator.ui.dialogs.save_animation import with_extension
+from vivid_animator.ui.dialogs.sprite_object import SpriteObjectDialog
 from vivid_animator.ui.dialogs.tags import TagsDialog
 from vivid_animator.ui.dialogs.version_rules import VersionRulesDialog
 from vivid_animator.ui.drop_tree import Where
@@ -54,6 +59,7 @@ from vivid_animator.ui.edit_menu import EditMenu
 from vivid_animator.ui.export_bar import ExportBar
 from vivid_animator.ui.layer_tree import LayerTree, plan_drop
 from vivid_animator.ui.main_window import MainWindow
+from vivid_animator.ui.objects_tabs import ObjectsTabs
 from vivid_animator.ui.preview_panel import PreviewPanel
 from vivid_animator.ui.tag_filter import TagFilter
 from vivid_animator.ui.tag_tree import group_drop_index, tag_drop_place
@@ -80,7 +86,10 @@ class App:
         for source in (self.workspace, self.exporter):
             source.message.connect(self.messages.append)
         self.window = MainWindow(self.workspace, PreviewService(self.runner, cache), self.exporter)
-        self.tree = self.window.findChild(LayerTree)
+        self.tabs = self.window.findChild(ObjectsTabs)
+        self.tree, self.background_tree = (
+            self.tabs.widget(index).findChild(LayerTree) for index in (0, 1)
+        )
         self.animations = self.window.findChild(AnimationTree)
         self.preview = self.window.findChild(PreviewPanel)
         self.workspace.start()
@@ -88,7 +97,9 @@ class App:
 
     def click(self, text, within=MainWindow):
         panel = self.window if within is MainWindow else self.window.findChild(within)
-        buttons = [b for b in panel.findChildren(QPushButton) if text in b.text()]
+        buttons = [
+            b for b in panel.findChildren(QPushButton) if text in b.text() and b.isVisibleTo(panel)
+        ]
         assert len(buttons) == 1, f"{text}: {len(buttons)}"
         QTest.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
 
@@ -98,8 +109,8 @@ class App:
         self.workspace.find_layers()
         wait_until(lambda: any(o.layers for o in self.workspace.animation.objects))
 
-    def find_layers(self):
-        self.workspace.find_layers()
+    def find_layers(self, **where):
+        self.workspace.find_layers(**where)
         wait_until(lambda: not self.workspace.is_scanning)
 
     def select_and_delete(self, name):
@@ -139,12 +150,16 @@ class App:
         assert workspace.version is None or workspace.version in workspace.project.versions
         rows = [len(row) for row in self.tree_rows()]
         assert rows == [len(o.layers) for o in (animation.objects if animation else ())]
+        rows = [len(row) for row in self.tree_rows(self.background_tree)]
+        backgrounds = animation.background.objects if animation else ()
+        assert rows == [len(o.layers) for o in backgrounds]
 
     def layers(self):
         return [[layer.key for layer in o.layers] for o in self.workspace.animation.objects]
 
-    def tree_rows(self):
-        tops = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+    def tree_rows(self, tree=None):
+        tree = tree or self.tree
+        tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
         return [[top.child(j).text(0) for j in range(top.childCount())] for top in tops]
 
 
@@ -599,6 +614,15 @@ def test_file_number_that_is_not_a_frame_does_not_hang_the_program(app, game):
 # --- Скасування дій ---
 
 
+def game_root(app):
+    return app.data_dir / "game"
+
+
+def copy_background_to(app, animation_id):
+    app.workspace.copy_background()
+    app.workspace.paste_background([animation_id])
+
+
 def undoable_actions(app):
     """Кожна дія, що змінює проєкт, з її очікуваною назвою в меню."""
     workspace = app.workspace
@@ -623,9 +647,28 @@ def undoable_actions(app):
         ("Формат експорту", lambda: workspace.update_animation(export_format="gif")),
         ("Нова версія гри", lambda: workspace.add_version("Друга", str(app.data_dir))),
         ("Версія анімації", lambda: workspace.select_version(first)),
-        ("Зміна версії гри", lambda: workspace.update_version("Т", str(app.data_dir / "game"))),
+        ("Зміна версії гри", lambda: workspace.update_version(name="Т")),
         ("Видалення версії гри", lambda: workspace.delete_version()),
+        ("Папка фонів", lambda: workspace.update_version(backgrounds_path=str(game_root(app)))),
+        ("Новий фон", lambda: workspace.add_background_files([game_root(app) / "hero_B_01.png"])),
+        (
+            "Новий об'єкт",
+            lambda: workspace.add_object(SpriteObject("j", "hero_J*"), background=True),
+        ),
+        ("Пошук шарів фону", lambda: app.find_layers(background=True)),
+        ("Видимість", lambda: workspace.set_node_enabled(NodePath(1), False, background=True)),
+        (
+            "Відокремлення шару",
+            lambda: workspace.detach_layer(NodePath(1, 0), 0, background=True),
+        ),
+        ("Переміщення", lambda: workspace.move_object(0, 2, background=True)),
+        ("Видалення", lambda: workspace.remove_node(NodePath(1, 0), background=True)),
+        ("Заливка фону", lambda: workspace.update_background(color="#112233")),
+        ("Масштаб фону", lambda: workspace.update_background(scale=50)),
+        ("Показ фону", lambda: workspace.update_background(enabled=False)),
         ("Дублювання анімації", lambda: workspace.duplicate_animation("b")),
+        ("Положення фону", lambda: workspace.update_background(offset_x=7)),
+        ("Вставлення фону", lambda: copy_background_to(app, app.id_of("a"))),
         ("Перейменування анімації", lambda: workspace.rename_animation("c")),
         ("Нова папка", lambda: workspace.add_folder(folder("П"))),
         ("Перенесення", lambda: workspace.move_items(Items((app.id_of("c"),)), folder("П"))),
@@ -1326,3 +1369,151 @@ def test_scan_of_another_version_does_not_cancel_layer_search(app, tmp_path, mon
     wait_until(lambda: any("Проіндексовано файлів: 0" in message for message in app.messages))
     release[workspace.version.path].set()
     wait_until(lambda: app.layers() == [["hero_B", "hero_J"]])
+
+
+# --- Фон ---
+
+
+@pytest.fixture
+def backgrounds(app):
+    """Папка фонів гри поруч зі спрайтами, більших за них."""
+    folder = app.data_dir / "backgrounds"
+    (folder / "Forest").mkdir(parents=True)
+    Image.new("RGB", (40, 30), "#0000ff").save(folder / "Forest" / "sky_01.png")
+    Image.new("RGBA", (40, 4), "#008000").save(folder / "Forest" / "grass_01.png")
+    return folder
+
+
+def shown_color(app, x, y):
+    """Колір точки першого кадру прев'ю; порожній рядок – кадру ще немає."""
+    frames = app.preview._frames
+    return frames[0].toImage().pixelColor(x, y).name() if frames and frames[0] else ""
+
+
+def test_background_from_choosing_files_to_export(app, backgrounds, monkeypatch):
+    app.add_ready_animation(pattern="hero_B")
+    hero = app.workspace.animation.objects[0]
+    settings = LayerSettings(offset_x=4, offset_y=4)
+    app.workspace.replace_object(0, replace(hero, settings=settings))
+
+    app.tabs.setCurrentIndex(1)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(backgrounds))
+    app.click("Вказати")
+    files = [str(backgrounds / "Forest" / f"{name}_01.png") for name in ("sky", "grass")]
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: (files, ""))
+    app.click("Файли…")
+    wait_until(lambda: not app.workspace.is_scanning)
+
+    assert app.tree_rows(app.background_tree) == [["Forest/sky_01"], ["Forest/grass_01"]]
+    # Спрайт 8×8 зсунуто вниз і вправо; фон 40×30 видно лише за ним, а розмір той самий.
+    wait_until(lambda: shown_color(app, 0, 0) == "#0000ff")
+    assert app.preview._frames[0].width() == 8
+    assert (shown_color(app, 0, 7), shown_color(app, 7, 7)) == ("#008000", "#ff0000")
+    assert app.tabs.tabText(1).endswith("(є)")
+
+    app.click("Зібрати ПОТОЧНУ")
+    assert exported(app) == ["hero.webp"]
+    with Image.open(app.data_dir / "export" / "hero.webp") as image:
+        assert image.size == (8, 8)
+        assert image.convert("RGB").getpixel((0, 0)) == (0, 0, 255)
+
+    QTest.mouseClick(find_box(app, "Показувати фон"), Qt.MouseButton.LeftButton, pos=QPoint(8, 8))
+    wait_until(lambda: app.preview._frames[0].toImage().pixelColor(0, 0).alpha() == 0)
+    assert app.tabs.tabText(1).endswith("(вимкнено)")
+
+
+def find_box(app, text):
+    (box,) = (box for box in app.window.findChildren(QCheckBox) if box.text() == text)
+    return box
+
+
+def test_background_layers_have_the_same_features(app, backgrounds):
+    """Шаблони, правила сортування, вибір шару й порядок – як у звичайних шарів."""
+    app.workspace.update_version(backgrounds_path=str(backgrounds))
+    app.add_ready_animation()
+    frames = app.workspace.animation.frames_count
+    app.workspace.set_sorting_rules((SortingRule("sky_01"), SortingRule("grass_01")))
+    app.workspace.add_object(SpriteObject("ліс", "forest/*"), background=True)
+    app.tabs.setCurrentIndex(1)
+    app.click("Знайти файли")
+    wait_until(lambda: not app.workspace.is_scanning)
+    assert app.tree_rows(app.background_tree) == [["Forest/sky_01", "Forest/grass_01"]]
+    assert app.workspace.animation.frames_count == frames
+
+    layer = app.background_tree.topLevelItem(0).child(0)
+    app.background_tree.setCurrentItem(layer)
+    app.workspace.update_animation(single_frame=True)
+    app.workspace.set_node_enabled(NodePath(0), False)  # самі спрайти сховано
+    wait_until(lambda: shown_color(app, 0, 0)[1:3] > "80")  # підсвічено червоним
+    app.tabs.setCurrentIndex(0)  # вибір на закритій вкладці не підсвічується
+    wait_until(lambda: shown_color(app, 0, 0) == "#0000ff")
+
+
+def test_background_is_pasted_into_a_folder(app, backgrounds):
+    workspace = app.workspace
+    workspace.update_version(backgrounds_path=str(backgrounds))
+    app.add_animations("А.1", "А.2", "Б")
+    workspace.distribute_by_name(".", None)
+    workspace.select_animation(app.id_of("Б"))
+    workspace.update_background(color="#445566", scale=70)
+    app.tabs.setCurrentIndex(1)
+    app.click("Копіювати фон")
+
+    folder_item = app.animations.topLevelItem(0)
+    assert folder_item.childCount() == 2
+    app.animations.setCurrentItem(folder_item)
+    app.window.findChild(AnimationsPanel)._paste_background()
+    colors = {a.name: a.background.color for a in workspace.project.animations.values()}
+    assert colors == {"1": "#445566", "2": "#445566", "Б": "#445566"}
+
+    workspace.select_animation(app.id_of("1"))
+    workspace.update_background(color="#000000")  # копії незалежні
+    assert workspace.project.animations[app.id_of("2")].background.color == "#445566"
+
+
+def test_only_files_from_the_backgrounds_folder_are_accepted(app, backgrounds):
+    app.workspace.add_animation("a")
+    file = backgrounds / "Forest" / "sky_01.png"
+    with pytest.raises(EditError, match="вкажіть папку"):
+        app.workspace.add_background_files([file])
+    app.workspace.update_version(backgrounds_path=str(backgrounds))
+    with pytest.raises(EditError, match="з папки фонів"):
+        app.workspace.add_background_files([app.data_dir / "інший.png"])
+    with pytest.raises(EditError, match="не зображення"):
+        app.workspace.add_background_files([backgrounds / "readme.txt"])
+    assert app.workspace.animation.background.is_empty
+
+
+def test_sprites_and_backgrounds_may_share_a_folder(app):
+    """Одна папка читається двома способами, і читання не повторюється без кінця."""
+    app.workspace.update_version(backgrounds_path=str(game_root(app)))
+    app.add_ready_animation()
+    wait_until(lambda: not app.workspace.is_scanning)
+    app.messages.clear()
+    QTest.qWait(50)
+    assert app.messages == []
+    assert app.workspace.catalog.frame_count("hero_b") == 4
+    assert app.workspace.backgrounds.frame_count("hero_b_03") == 1
+
+
+def test_filled_background_replaces_the_matte_question(app, save_dialog, monkeypatch):
+    def unexpected(*args):
+        raise AssertionError("тло вже є")
+
+    monkeypatch.setattr(QColorDialog, "getColor", unexpected)
+    app.add_ready_animation()
+    app.workspace.update_background(color="#00ff00")
+    save_dialog.path = app.data_dir / "відео.mp4"
+    app.click("Зберегти як")
+    wait_until(lambda: not app.exporter.is_running)
+    assert save_dialog.path.exists()
+
+
+def test_background_dialog_hides_frame_settings(app):
+    dialog = SpriteObjectDialog(app.window, background=True)
+    labels = {label.text() for label in dialog.findChildren(QLabel)}
+    assert "Прозорість:" in labels and "Діапазон кадрів:" not in labels
+    dialog._name.setText("ліс")
+    dialog._pattern.setText("forest")
+    dialog.accept()
+    assert dialog.result_object() == SpriteObject("ліс", "forest")

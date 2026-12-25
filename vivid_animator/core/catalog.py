@@ -9,8 +9,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import DEFAULT_NAMING, FileNaming
-from .naming import parser
+from .model import DEFAULT_NAMING, FileNaming, FramePosition, GameVersion
+from .naming import background_naming, parser
+
+# Папка й правила, за якими її читають: разом вони визначають індекс файлів.
+Source = tuple[str, FileNaming]
 
 
 @dataclass(frozen=True)
@@ -117,29 +120,45 @@ class SpriteCatalog:
         return frames[-1] + 1 if frames else 0
 
 
+def sprite_source(version: GameVersion) -> Source:
+    return version.path, version.naming
+
+
+def background_source(version: GameVersion) -> Source | None:
+    """None – папку фонів не вказано."""
+    if not version.backgrounds_path:
+        return None
+    return version.backgrounds_path, background_naming(version.naming)
+
+
 class CatalogCache:
     """Пам'ятає проіндексовані папки, щоб не сканувати їх щоразу. Потокобезпечний.
 
     Для папки зберігається один індекс – за правилами, з якими її читали востаннє.
+    Лише як фони вона індексується окремо: спрайти й фони можуть лежати разом.
     """
 
     def __init__(self) -> None:
-        self._catalogs: dict[str, SpriteCatalog] = {}
+        self._catalogs: dict[tuple[str, bool], SpriteCatalog] = {}
         self._lock = threading.Lock()
 
     def get(self, path: str, naming: FileNaming) -> SpriteCatalog | None:
         with self._lock:
-            catalog = self._catalogs.get(path)
+            catalog = self._catalogs.get(_cache_key(path, naming))
         return catalog if catalog and catalog.naming == naming else None
 
     def scan(self, path: str, naming: FileNaming) -> SpriteCatalog:
         catalog = SpriteCatalog.scan(Path(path), naming)
         with self._lock:
-            self._catalogs[path] = catalog
+            self._catalogs[_cache_key(path, naming)] = catalog
         return catalog
 
     def get_or_scan(self, path: str, naming: FileNaming) -> SpriteCatalog:
         return self.get(path, naming) or self.scan(path, naming)
+
+
+def _cache_key(path: str, naming: FileNaming) -> tuple[str, bool]:
+    return path, naming.frame_position is FramePosition.NONE
 
 
 def _file_names(root: Path) -> Iterable[str]:

@@ -10,11 +10,8 @@ from PIL import Image
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
 
-from ..core.catalog import SpriteCatalog
-from ..core.model import Alignment, Trimming
-from ..core.rendering import Cancelled, ImageCache, render_frames
-from ..core.timeline import RenderLayer
-from ..core.trimming import trim
+from ..core.rendering import Cancelled, ImageCache
+from ..core.scene import Scene, render_scene
 from .background import BackgroundRunner
 
 _DEBOUNCE_MS = 30
@@ -25,12 +22,10 @@ class PreviewRequest:
     """Усе, від чого залежить картинка. Рівні запити дають однаковий результат."""
 
     animation_id: str
-    layers: tuple[RenderLayer, ...]
+    scene: Scene
     frames: Sequence[int]
-    catalog: SpriteCatalog
-    alignment: Alignment
-    trimming: Trimming
     highlight_key: str | None = None
+    highlight_background: bool = False
 
 
 class PreviewService(QObject):
@@ -69,19 +64,16 @@ class PreviewService(QObject):
         warnings: list[str] = []
 
         def work() -> list[QImage | None]:
-            images = render_frames(
-                request.layers,
+            images = render_scene(
+                request.scene,
                 request.frames,
-                request.catalog,
                 self._cache,
-                alignment=request.alignment,
                 highlight_key=request.highlight_key,
+                highlight_background=request.highlight_background,
                 is_cancelled=cancel.is_set,
                 on_warning=warnings.append,
             )
-            return [
-                _to_qimage(image) if image else None for image in trim(images, request.trimming)
-            ]
+            return [_to_qimage(image) if image else None for image in images]
 
         def done(images: list[QImage | None]) -> None:
             if not cancel.is_set():

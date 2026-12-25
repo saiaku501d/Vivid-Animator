@@ -2,38 +2,15 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QSignalBlocker, Qt
-from PyQt6.QtGui import QKeySequence
-from PyQt6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox
+from PyQt6.QtCore import QSignalBlocker, Qt
+from PyQt6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel
 
 from ..core.model import MAX_FRAMES
 from ..core.timeline import detected_frame_count
 from ..services.workspace import Workspace
+from .counter_box import CounterBox
 from .dialogs.assign_tags import edit_tags
 from .helpers import make_button
-
-
-class CounterBox(QSpinBox):
-    """Лічильник, що не заважає Ctrl+Z скасовувати дії в проєкті."""
-
-    def __init__(self, minimum: int, maximum: int):
-        super().__init__()
-        self.setRange(minimum, maximum)
-        # Під час набору "120" не застосовувати проміжні "1" та "12".
-        self.setKeyboardTracking(False)
-
-    def event(self, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.ShortcutOverride and not self._is_typing():
-            keys = QKeySequence.StandardKey
-            if event.matches(keys.Undo) or event.matches(keys.Redo):
-                # Інакше поле забере сполучення собі, хоч скасовувати в ньому нічого.
-                event.ignore()
-                return False
-        return super().event(event)
-
-    def _is_typing(self) -> bool:
-        """Чи є в полі набраний, але ще не застосований текст."""
-        return self.cleanText() != self.textFromValue(self.value())
 
 
 class AnimationSettingsPanel(QGroupBox):
@@ -90,9 +67,9 @@ class AnimationSettingsPanel(QGroupBox):
 
         with QSignalBlocker(self._target):
             self._target.setMaximum(max(0, animation.frames_count - 1))
-        _show_value(self._duration, animation.duration_ms)
-        _show_value(self._frames, animation.frames_count)
-        _show_value(self._target, animation.target_frame)
+        self._duration.show_value(animation.duration_ms)
+        self._frames.show_value(animation.frames_count)
+        self._target.show_value(animation.target_frame)
         self._target.setEnabled(animation.single_frame)
         for box, checked in (
             (self._single, animation.single_frame),
@@ -110,9 +87,3 @@ class AnimationSettingsPanel(QGroupBox):
 
     def _edit_tags(self) -> None:
         edit_tags(self, self._workspace, [self._workspace.animation_id])
-
-
-def _show_value(spin: QSpinBox, value: int) -> None:
-    if spin.value() != value:  # не чіпати поле, у якому саме набирають текст
-        with QSignalBlocker(spin):
-            spin.setValue(value)

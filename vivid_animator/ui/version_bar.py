@@ -22,7 +22,7 @@ class VersionBar(QGroupBox):
         self._versions.currentIndexChanged.connect(self._on_selected)
         rescan = make_button("🔄", workspace.rescan, tooltip="Перечитати файли з диска")
         add = make_button("➕", self._add, tooltip="Нова версія")
-        edit = make_button("✏️", self._edit, tooltip="Назва й папка версії")
+        edit = make_button("✏️", self._edit, tooltip="Назва й папки версії")
         delete = make_button("❌", self._delete, tooltip="Видалити версію")
         for button in (rescan, add, edit, delete):
             button.setMaximumWidth(36)  # місце потрібне назві версії
@@ -59,13 +59,15 @@ class VersionBar(QGroupBox):
     def _add(self) -> None:
         dialog = VersionDialog(self)
         if dialog.exec():
-            self._workspace.add_version(dialog.name, dialog.path)
+            self._workspace.add_version(dialog.name, dialog.path, dialog.backgrounds_path)
 
     def _edit(self) -> None:
         version = self._workspace.version
-        dialog = VersionDialog(self, version.name, version.path)
+        dialog = VersionDialog(self, version.name, version.path, version.backgrounds_path)
         if dialog.exec():
-            self._workspace.update_version(dialog.name, dialog.path)
+            self._workspace.update_version(
+                name=dialog.name, path=dialog.path, backgrounds_path=dialog.backgrounds_path
+            )
 
     def _edit_rules(self) -> None:
         workspace = self._workspace

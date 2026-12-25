@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from ..core.catalog import CatalogCache
+from ..core.catalog import CatalogCache, background_source, sprite_source
 from ..core.exporting import export_animation, export_file_name, safe_file_names
 from ..core.formats import ExportError, exporter_for
 from ..core.model import FULL_SIZE, Project, Trimming
@@ -47,14 +47,14 @@ class ExportService(QObject):
         allow_still: bool,
         trimming: Trimming = FULL_SIZE,
         target: Path | None = None,
-        background: str = "#FFFFFF",
+        matte: str = "#FFFFFF",
     ) -> None:
         """Експортує анімації проєкту з указаними id.
 
         `allow_still` – чи зважати на «Режим одного кадру». Масовий експорт
         завжди зберігає анімації повністю.
-        `target` – файл для єдиної анімації замість звичайного місця, `background` –
-        колір її тла, якщо тип файлу не має прозорості.
+        `target` – файл для єдиної анімації замість звичайного місця, `matte` – колір,
+        що замінить прозорість, якщо тип файлу її не має.
         """
         if self.is_running or not animation_ids:
             return
@@ -68,7 +68,7 @@ class ExportService(QObject):
                 allow_still,
                 trimming,
                 target,
-                background,
+                matte,
                 self._cancel,
             ),
             on_done=self._on_done,
@@ -85,7 +85,7 @@ class ExportService(QObject):
         allow_still: bool,
         trimming: Trimming,
         target: Path | None,
-        background: str,
+        matte: str,
         cancel: threading.Event,
     ) -> tuple[int, int]:
         """Працює у фоновому потоці. Повертає (збережено, пропущено)."""
@@ -106,15 +106,17 @@ class ExportService(QObject):
                 path = target or self._output_dir / export_file_name(
                     file_name, animation, still=still, trimming=trimming
                 )
+                backgrounds = background_source(version) if animation.background.objects else None
                 export_animation(
                     animation,
                     path,
-                    self._catalogs.get_or_scan(version.path, version.naming),
+                    self._catalogs.get_or_scan(*sprite_source(version)),
                     self._cache,
                     still=still,
                     alignment=version.alignment,
                     trimming=trimming,
-                    background=background,
+                    backgrounds=self._catalogs.get_or_scan(*backgrounds) if backgrounds else None,
+                    matte=matte,
                     is_cancelled=cancel.is_set,
                     on_warning=lambda text, name=name: self.message.emit(f"{text} [{name}]"),
                 )

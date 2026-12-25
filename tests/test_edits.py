@@ -422,7 +422,7 @@ def test_version_rules():
     project = edits.set_version_rules(project, ["v1", "v3"], naming, Alignment.CENTER)
     assert [v.naming == naming for v in project.versions] == [True, False, True]
 
-    project = edits.update_version(project, "v1", "Нова назва", "/new")
+    project = edits.update_version(project, "v1", name="Нова назва", path="/new")
     first = project.version("v1")
     assert first == GameVersion("v1", "Нова назва", "/new", naming, Alignment.CENTER)
     new = edits.new_version("v4", "/v4", like=first)

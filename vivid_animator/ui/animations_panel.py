@@ -214,6 +214,11 @@ class AnimationsPanel(QWidget):
             ("🚚 Перенести…", self._move, any_selected),
             ("🏷️ Теґи…", self._assign_tags, bool(animations)),
             (
+                "🖼️ Вставити фон",
+                self._paste_background,
+                bool(animations) and self._workspace.copied_background is not None,
+            ),
+            (
                 "🚀 Експортувати вибране",
                 self._export_selected,
                 bool(animations) and not self._exporter.is_running,
@@ -315,6 +320,10 @@ class AnimationsPanel(QWidget):
     def _assign_tags(self) -> None:
         workspace = self._workspace
         edit_tags(self, workspace, self._tree.selected_animations(workspace.project))
+
+    def _paste_background(self) -> None:
+        workspace = self._workspace
+        workspace.paste_background(self._tree.selected_animations(workspace.project))
 
     def _manage_tags(self) -> None:
         TagsDialog(self, self._workspace).exec()

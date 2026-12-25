@@ -13,7 +13,7 @@ from .animations_panel import AnimationsPanel
 from .edit_menu import EditMenu
 from .export_bar import ExportBar
 from .helpers import confirm
-from .layers_panel import LayersPanel
+from .objects_tabs import ObjectsTabs
 from .preview_panel import PreviewPanel
 from .version_bar import VersionBar
 
@@ -34,16 +34,16 @@ class MainWindow(QMainWindow):
         for source in (workspace, preview, exporter):
             source.message.connect(self._log.append)
 
-        layers = LayersPanel(workspace)
+        objects = ObjectsTabs(workspace)
         preview_panel = PreviewPanel(workspace, preview)
-        layers.layer_selected.connect(preview_panel.set_selected_layer)
+        objects.layer_selected.connect(preview_panel.set_selected_layer)
 
         center_column = QWidget()
         center = QVBoxLayout(center_column)
         center.setContentsMargins(0, 0, 0, 0)
         center.addWidget(VersionBar(workspace))
         center.addWidget(AnimationSettingsPanel(workspace))
-        center.addWidget(layers, 1)
+        center.addWidget(objects, 1)
 
         right_column = QWidget()
         right = QVBoxLayout(right_column)

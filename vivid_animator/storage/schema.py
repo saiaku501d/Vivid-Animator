@@ -11,6 +11,7 @@ from ..core.model import (
     SETTING_NAMES,
     Alignment,
     Animation,
+    Background,
     Document,
     FileNaming,
     FramePosition,
@@ -128,9 +129,16 @@ def _animation(raw: Raw) -> Animation:
             **raw,
             "location": _location(raw["location"]),
             "tags": frozenset(raw["tags"]),
-            "objects": tuple(_object(obj) for obj in raw["objects"]),
+            "objects": _objects(raw["objects"]),
+            "background": Background(
+                **{**raw["background"], "objects": _objects(raw["background"]["objects"])}
+            ),
         }
     )
+
+
+def _objects(raw: list[Raw]) -> tuple[SpriteObject, ...]:
+    return tuple(_object(obj) for obj in raw)
 
 
 def _object(raw: Raw) -> SpriteObject:

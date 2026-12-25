@@ -8,7 +8,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..core.timeline import visible_layers
+from ..core.scene import scene_of
 from ..services.preview import PreviewRequest, PreviewService
 from ..services.workspace import Workspace
 from .fullscreen import FullscreenPreview
@@ -23,6 +23,7 @@ class PreviewPanel(QWidget):
         self._workspace = workspace
         self._preview = preview
         self._selected_key: str | None = None
+        self._selected_in_background = False
         self._shown_animation: str | None = None
         self._frames: list[QPixmap | None] = []
         self._frame_numbers: Sequence[int] = ()
@@ -59,8 +60,9 @@ class PreviewPanel(QWidget):
         workspace.changed.connect(self.refresh)
         preview.ready.connect(self._on_ready)
 
-    def set_selected_layer(self, key: str | None) -> None:
+    def set_selected_layer(self, key: str | None, in_background: bool) -> None:
         self._selected_key = key
+        self._selected_in_background = in_background
         self.refresh()
 
     def refresh(self) -> None:
@@ -80,14 +82,18 @@ class PreviewPanel(QWidget):
         self._preview.request(
             PreviewRequest(
                 animation_id=workspace.animation_id,
-                layers=visible_layers(animation),
+                scene=scene_of(
+                    animation,
+                    catalog,
+                    workspace.backgrounds,
+                    alignment=workspace.version.alignment,
+                    trimming=workspace.session.trimming,
+                ),
                 frames=(animation.target_frame,)
                 if animation.single_frame
                 else range(animation.frames_count),
-                catalog=catalog,
-                alignment=workspace.version.alignment,
-                trimming=workspace.session.trimming,
                 highlight_key=self._selected_key if self._highlight.isChecked() else None,
+                highlight_background=self._selected_in_background,
             )
         )
 

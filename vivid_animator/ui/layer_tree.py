@@ -38,8 +38,9 @@ class LayerTree(DropTree):
     layer_detached = pyqtSignal(object, int)  # NodePath, позиція
     overrides_cleared = pyqtSignal(object)  # NodePath
 
-    def __init__(self) -> None:
+    def __init__(self, *, background: bool = False) -> None:
         super().__init__()
+        self._is_background = background
         self._objects: tuple[SpriteObject, ...] = ()
         self._shown: tuple | None = None
         self.setHeaderHidden(True)
@@ -70,7 +71,9 @@ class LayerTree(DropTree):
         with QSignalBlocker(self):
             self.clear()
             for obj in objects:
-                item = _object_item(obj, object_frame_count(obj, catalog) if catalog else None)
+                count = object_frame_count(obj, catalog) if catalog else None
+                label = object_label(obj, count, background=self._is_background)
+                item = _object_item(obj, label)
                 item.addChildren([_layer_item(layer, naming_rules) for layer in obj.layers])
                 self.addTopLevelItem(item)
                 item.setExpanded(not any(obj is c or obj.name == c.name for c in collapsed))
@@ -190,7 +193,8 @@ def _node(objects: Sequence[SpriteObject], path: NodePath) -> SpriteObject | Lay
     return obj if path.layer is None else obj.layers[path.layer]
 
 
-def object_label(obj: SpriteObject, frame_count: int | None) -> str:
+def object_label(obj: SpriteObject, frame_count: int | None, *, background: bool = False) -> str:
+    """Для фону кількість кадрів не показується: він нерухомий."""
     settings = obj.settings
     parts = [f"📦 {obj.name}"]
     parts += [
@@ -202,7 +206,10 @@ def object_label(obj: SpriteObject, frame_count: int | None) -> str:
         )
         if shown
     ]
-    parts.append(f"({'…' if frame_count is None else frame_count} кадр.)")
+    if not background:
+        parts.append(f"({'…' if frame_count is None else frame_count} кадр.)")
+    elif frame_count == 0:
+        parts.append("(⚠️ немає файлів)")
     if settings.start_frame > 0:
         parts.append(f"[▶️ з {settings.start_frame}]")
     if settings.end_frame > 0:
@@ -232,8 +239,8 @@ def _format_value(value: object) -> str:
     return str(value) or "—"
 
 
-def _object_item(obj: SpriteObject, frame_count: int | None) -> QTreeWidgetItem:
-    item = _checkable_item(object_label(obj, frame_count), obj.color, obj.enabled)
+def _object_item(obj: SpriteObject, label: str) -> QTreeWidgetItem:
+    item = _checkable_item(label, obj.color, obj.enabled)
     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsDropEnabled)
     font = item.font(0)
     font.setBold(True)

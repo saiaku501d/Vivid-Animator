@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -11,6 +12,7 @@ from .model import (
     OBJECT_COLORS,
     Alignment,
     Animation,
+    Background,
     FileNaming,
     GameVersion,
     Layer,
@@ -21,6 +23,7 @@ from .model import (
     SpriteObject,
     TagGroup,
 )
+from .naming import parser
 
 Objects = tuple[SpriteObject, ...]
 
@@ -51,6 +54,11 @@ def update_animation(project: Project, animation_id: str, **changes: Any) -> Pro
     if animation.target_frame > last_frame:
         animation = replace(animation, target_frame=last_frame)
     return replace(project, animations={**project.animations, animation_id: animation})
+
+
+def set_background(project: Project, ids: Iterable[str], background: Background) -> Project:
+    changed = {id: replace(project.animations[id], background=background) for id in ids}
+    return replace(project, animations={**project.animations, **changed})
 
 
 # --- Папки ---
@@ -390,9 +398,11 @@ def _new_profile_name(project: Project, name: str) -> str:
 # --- Версії гри ---
 
 
-def new_version(name: str, path: str, like: GameVersion | None = None) -> GameVersion:
+def new_version(
+    name: str, path: str, like: GameVersion | None = None, *, backgrounds_path: str = ""
+) -> GameVersion:
     """Нова версія з правилами `like`: здебільшого це та сама гра."""
-    version = GameVersion(new_id(), name, path)
+    version = GameVersion(new_id(), name, path, backgrounds_path=backgrounds_path)
     return replace(version, naming=like.naming, alignment=like.alignment) if like else version
 
 
@@ -400,8 +410,8 @@ def add_version(project: Project, version: GameVersion) -> Project:
     return replace(project, versions=(*project.versions, version))
 
 
-def update_version(project: Project, version_id: str, name: str, path: str) -> Project:
-    return _update_versions(project, {version_id}, name=name, path=path)
+def update_version(project: Project, version_id: str, **changes: Any) -> Project:
+    return _update_versions(project, {version_id}, **changes)
 
 
 def set_version_rules(
@@ -455,6 +465,20 @@ class NodePath:
 def add_object(objects: Objects, new: SpriteObject) -> Objects:
     color = OBJECT_COLORS[len(objects) % len(OBJECT_COLORS)]
     return (*objects, replace(new, color=color))
+
+
+def add_background_files(objects: Objects, files: Iterable[str], naming: FileNaming) -> Objects:
+    """Кожен файл стає окремим об'єктом. `files` – шляхи відносно папки фонів."""
+    for file in files:
+        parsed = parser(naming).parse(file) if parser(naming).accepts(file) else None
+        if parsed is None:
+            raise EditError(f"«{file}» – не зображення або тип, який програма не читає.")
+        key = parsed[0]
+        # Шаблон описує лише цей файл, тож пошук за шаблонами не додасть схожих.
+        new = SpriteObject(name=key.rpartition("/")[2], pattern=glob.escape(file))
+        *objects, added = add_object(tuple(objects), new)
+        objects = (*objects, replace(added, layers=(Layer(key, key, added.color),)))
+    return objects
 
 
 def replace_object(objects: Objects, index: int, new: SpriteObject) -> Objects:

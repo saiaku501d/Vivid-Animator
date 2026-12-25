@@ -43,7 +43,7 @@ class ExportBar(QWidget):
             QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
         )
         self._last_extension: str | None = None
-        self._background = "#FFFFFF"
+        self._matte = "#FFFFFF"
 
         self._trim = QCheckBox("✂️ Мінімальний розмір")
         self._trim.setToolTip(
@@ -122,7 +122,7 @@ class ExportBar(QWidget):
             allow_still=True,
             trimming=workspace.session.trimming,
             target=target,
-            background=self._background,
+            matte=self._matte,
         )
 
     def _start_elsewhere(self) -> None:
@@ -146,13 +146,13 @@ class ExportBar(QWidget):
         target = ask_save_path(self, suggested, types)
         if target is None:
             return
-        if not exporter_for(target).transparent:
+        if not exporter_for(target).transparent and not animation.background.is_opaque:
             color = QColorDialog.getColor(
-                QColor(self._background), self, "Колір тла: у цьому форматі немає прозорості"
+                QColor(self._matte), self, "Колір тла: у цьому форматі немає прозорості"
             )
             if not color.isValid():
                 return
-            self._background = color.name()
+            self._matte = color.name()
         self._last_folder = target.parent
         self._last_extension = target.suffix[1:].lower()
         self._start(target)

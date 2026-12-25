@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from functools import lru_cache
 
 from .model import FileNaming, FramePosition
 
 _OPENING, _CLOSING = "([{", ")]}"
+BACKGROUND_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "tga")
 
 
 class NameParser:
@@ -54,6 +56,8 @@ class NameParser:
 
     def _find_number(self, stem: str) -> tuple[int, int] | None:
         position = self._naming.frame_position
+        if position is FramePosition.NONE:
+            return None
         if position is FramePosition.START:
             match = self._number_at_start.search(stem)
             return match.span(1) if match else None
@@ -74,6 +78,20 @@ class NameParser:
         if not before or before.endswith("/"):
             after = self._first_separator.sub("", after)
         return (before + after).rstrip("/")
+
+
+def background_naming(naming: FileNaming) -> FileNaming:
+    """Правила для папки фонів: кожен файл – окремий нерухомий шар.
+
+    Числа належать до назви, а однаково названі файли з різних папок – це різні фони.
+    """
+    return replace(
+        naming,
+        frame_position=FramePosition.NONE,
+        allow_unnumbered=True,
+        use_folders=True,
+        extensions=tuple(dict.fromkeys((*naming.extensions, *BACKGROUND_TYPES))),
+    )
 
 
 @lru_cache(maxsize=16)
