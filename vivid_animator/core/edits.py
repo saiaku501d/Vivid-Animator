@@ -17,6 +17,7 @@ from .model import (
     Project,
     SortingRule,
     SpriteObject,
+    TagGroup,
 )
 
 Objects = tuple[SpriteObject, ...]
@@ -194,9 +195,13 @@ def distribute_by_name(
 # --- Теґи ---
 
 
-def add_tags(project: Project, tags: Iterable[str]) -> Project:
+def add_tags(project: Project, tags: Iterable[str], group: str = "") -> Project:
+    """Додає нові теґи в кінець папки `group`; порожня назва – поза папками."""
     for tag in tags:
-        project = replace(project, tags=project.tags | {_new_tag(project, tag)})
+        new = _new_tag(project, tag)
+        project = _map_tag_groups(
+            project, lambda g, new=new: (*g.tags, new) if g.name == group else g.tags
+        )
     return project
 
 
@@ -204,14 +209,13 @@ def rename_tag(project: Project, old: str, new: str) -> Project:
     """Перейменовує теґ; анімації, що його мали, матимуть і новий."""
     new = _new_tag(project, new, instead_of=old)
     tagged = [id for id, anim in project.animations.items() if old in project.tags_of(anim)]
-    return change_tags(delete_tag(project, old), tagged, add=[new])
+    project = _map_tag_groups(project, lambda g: [new if tag == old else tag for tag in g.tags])
+    return change_tags(_without_manual_tags(project, {old}), tagged, add=[new])
 
 
-def delete_tag(project: Project, tag: str) -> Project:
-    animations = _map_animations(
-        project, lambda a: replace(a, tags=a.tags - {tag}) if tag in a.tags else a
-    )
-    return replace(project, tags=project.tags - {tag}, animations=animations)
+def delete_tags(project: Project, tags: Collection[str]) -> Project:
+    project = _map_tag_groups(project, lambda g: [tag for tag in g.tags if tag not in tags])
+    return _without_manual_tags(project, tags)
 
 
 def change_tags(
@@ -221,13 +225,22 @@ def change_tags(
     remove: Collection[str] = (),
 ) -> Project:
     """Призначає і знімає теґи вручну. Теґ, що є в самій назві, зняти не можна."""
-    project = replace(project, tags=project.tags.union(add))
+    known = project.tags
+    project = add_tags(project, [tag for tag in add if tag not in known])
     animations = dict(project.animations)
     for animation_id in animation_ids:
         animation = animations[animation_id]
         animation = replace(animation, tags=animation.tags.difference(remove))
-        missing = frozenset(add) - project.tags_of(animation)
+        missing = frozenset(add).difference(project.tags_of(animation))
         animations[animation_id] = replace(animation, tags=animation.tags | missing)
+    return replace(project, animations=animations)
+
+
+def _without_manual_tags(project: Project, tags: Collection[str]) -> Project:
+    animations = _map_animations(
+        project,
+        lambda a: a if a.tags.isdisjoint(tags) else replace(a, tags=a.tags.difference(tags)),
+    )
     return replace(project, animations=animations)
 
 
@@ -237,6 +250,70 @@ def _new_tag(project: Project, tag: str, instead_of: str | None = None) -> str:
     if tag.casefold() in taken:
         raise EditError(f"Теґ «{tag}» уже є.")
     return tag
+
+
+# --- Папки й порядок теґів ---
+
+
+def add_tag_group(project: Project, name: str, tags: Collection[str] = ()) -> Project:
+    """Нова папка теґів, у яку одразу потрапляють `tags`."""
+    name = _new_tag_group(project, name)
+    *named, loose = project.tag_groups
+    project = replace(project, tag_groups=(*named, TagGroup(name), loose))
+    return move_tags(project, tags, name)
+
+
+def rename_tag_group(project: Project, old: str, new: str) -> Project:
+    new = _new_tag_group(project, new, instead_of=old)
+    groups = (replace(g, name=new) if g.name == old else g for g in project.tag_groups)
+    return replace(project, tag_groups=tuple(groups))
+
+
+def delete_tag_groups(project: Project, names: Collection[str]) -> Project:
+    """Видаляє папки; теґи з них лишаються поза папками."""
+    freed = [tag for g in project.tag_groups if g.name in names for tag in g.tags]
+    project = move_tags(project, freed, "")
+    return replace(project, tag_groups=tuple(g for g in project.tag_groups if g.name not in names))
+
+
+def move_tags(
+    project: Project, tags: Collection[str], group: str, index: int | None = None
+) -> Project:
+    """Ставить теґи в папку `group` перед тим, що зараз на позиції `index` (None – в кінець)."""
+    moved = [tag for tag in project.tags if tag in tags]
+
+    def rearrange(g: TagGroup) -> list[str]:
+        if g.name != group:
+            return _without(g.tags, moved)
+        position = len(g.tags) if index is None else index
+        return [*_without(g.tags[:position], moved), *moved, *_without(g.tags[position:], moved)]
+
+    return _map_tag_groups(project, rearrange)
+
+
+def move_tag_groups(project: Project, names: Collection[str], index: int) -> Project:
+    """Ставить папки теґів перед тією, що зараз на позиції `index`."""
+    *named, loose = project.tag_groups
+    moved = [g for g in named if g.name in names]
+    before, after = _without(named[:index], moved), _without(named[index:], moved)
+    return replace(project, tag_groups=(*before, *moved, *after, loose))
+
+
+def _map_tag_groups(project: Project, tags_of: Callable[[TagGroup], Iterable[str]]) -> Project:
+    groups = (replace(group, tags=tuple(tags_of(group))) for group in project.tag_groups)
+    return replace(project, tag_groups=tuple(groups))
+
+
+def _new_tag_group(project: Project, name: str, instead_of: str | None = None) -> str:
+    name = _required(name)
+    taken = {g.name.casefold() for g in project.tag_groups if g.name != instead_of}
+    if name.casefold() in taken:
+        raise EditError(f"Папка теґів «{name}» уже є.")
+    return name
+
+
+def _without(items: Iterable[Any], excluded: Collection[Any]) -> list[Any]:
+    return [item for item in items if item not in excluded]
 
 
 # --- Спільне для папок і назв ---

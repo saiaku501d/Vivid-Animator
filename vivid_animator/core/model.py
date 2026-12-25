@@ -139,6 +139,14 @@ class SortingRule:
 
 
 @dataclass(frozen=True)
+class TagGroup:
+    """Папка теґів. Без назви – теґи поза папками: така група завжди одна й остання."""
+
+    name: str = ""
+    tags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Project:
     """Усе, що створює користувач. Саме цей стан має відкочувати Ctrl+Z."""
 
@@ -147,9 +155,14 @@ class Project:
     folders: frozenset[Location] = frozenset()  # усі папки, зокрема порожні
     animations: Mapping[str, Animation] = field(default_factory=dict)  # за сталим id
     name_separator: str = DEFAULT_NAME_SEPARATOR  # з'єднує папки й назву в повну назву
-    tags: frozenset[str] = frozenset()  # усі теґи, зокрема ніде не вжиті
+    tag_groups: tuple[TagGroup, ...] = (TagGroup(),)  # порядок папок і теґів задає користувач
     naming_rules: Mapping[str, str] = field(default_factory=dict)
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
+
+    @property
+    def tags(self) -> tuple[str, ...]:
+        """Усі теґи, зокрема ніде не вжиті, у порядку користувача."""
+        return tuple(tag for group in self.tag_groups for tag in group.tags)
 
     @property
     def locations(self) -> frozenset[Location]:
@@ -169,13 +182,13 @@ class Project:
         parts = self.full_name(animation).split(self.name_separator)
         return [part.strip() for part in parts if part.strip()]
 
-    def tags_of(self, animation: Animation) -> frozenset[str]:
+    def tags_of(self, animation: Animation) -> tuple[str, ...]:
         """Теґи, призначені вручну, і ті, що збігаються з частиною повної назви.
 
         Тому новий теґ одразу охоплює всі анімації, у назві яких він уже є.
         """
         parts = {part.casefold() for part in self.name_parts(animation)}
-        return animation.tags | {tag for tag in self.tags if tag.casefold() in parts}
+        return tuple(tag for tag in self.tags if tag in animation.tags or tag.casefold() in parts)
 
     def animations_in(self, location: Location) -> list[str]:
         """Id анімацій у папці та всіх вкладених, за абеткою повних назв."""

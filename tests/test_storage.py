@@ -14,6 +14,7 @@ from vivid_animator.core.model import (
     Project,
     Session,
     SpriteObject,
+    TagGroup,
 )
 from vivid_animator.storage.migrations import SCHEMA_VERSION
 from vivid_animator.storage.repository import LoadError, ProjectRepository
@@ -48,7 +49,7 @@ DOCUMENT = Document(
             )
         },
         name_separator="_",
-        tags=frozenset({"Герой", "Ніде не вжитий"}),
+        tag_groups=(TagGroup("Люди", ("Герой", "Аой")), TagGroup("", ("Ніде не вжитий",))),
         naming_rules={"_J": "куртка"},
     ),
     Session("Інший", "v1", frozenset({Location("Інший", ("А",))})),
@@ -201,9 +202,28 @@ def test_third_format_is_upgraded(repository):
     """Формат, що був у програмі до появи теґів."""
     project = Project(animations={"a": Animation("Б", Location("Дефолтний", ("А",)))})
     raw = encode(Document(project))
-    del raw["tags"], raw["animations"]["a"]["tags"]
+    del raw["tag_groups"], raw["animations"]["a"]["tags"]
     write(repository, {**raw, "schema_version": 3})
     assert repository.load().project == with_all_folders(project)
+
+
+def test_fourth_format_is_upgraded(repository):
+    """Формат, у якому теґи не мали порядку."""
+    raw = encode(Document(Project(animations={"a": Animation("Б", tags=frozenset({"Ім'я"}))})))
+    del raw["tag_groups"]
+    tags = ["Аой", "Докі", "Дім", "Ім'я", "Ґава", "Гора", "Яма"]
+    write(repository, {**raw, "schema_version": 4, "tags": sorted(tags)})
+    project = repository.load().project
+    assert project.tags == ("Аой", "Гора", "Ґава", "Дім", "Докі", "Ім'я", "Яма")
+    assert project.tags_of(project.animations["a"]) == ("Ім'я",)
+
+
+def test_tag_groups_are_repaired_when_loaded(repository):
+    raw = encode(Document(Project(animations={"a": Animation("Б", tags=frozenset({"т"}))})))
+    raw["tag_groups"] = [{"name": "", "tags": ["у"]}, {"name": "П", "tags": ["ф"]}]
+    write(repository, raw)
+    groups = (TagGroup("П", ("ф",)), TagGroup("", ("у", "т")))
+    assert repository.load().project.tag_groups == groups
 
 
 @pytest.mark.parametrize(
@@ -216,6 +236,7 @@ def test_third_format_is_upgraded(repository):
         {"schema_version": 2},
         {"schema_version": 3},
         {"schema_version": 4},
+        {"schema_version": 5},
     ],
 )
 def test_unreadable_database_is_never_modified(repository, content):

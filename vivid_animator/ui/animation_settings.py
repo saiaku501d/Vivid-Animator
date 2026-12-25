@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLab
 from ..core.timeline import detected_frame_count
 from ..services.workspace import Workspace
 from .dialogs.assign_tags import edit_tags
-from .helpers import make_button, name_order
+from .helpers import make_button
 
 
 class CounterBox(QSpinBox):
@@ -100,7 +100,7 @@ class AnimationSettingsPanel(QGroupBox):
             with QSignalBlocker(box):
                 box.setChecked(checked)
 
-        tags = sorted(self._workspace.project.tags_of(animation), key=name_order())
+        tags = self._workspace.project.tags_of(animation)
         self._tags.setText(", ".join(tags) or "немає")
 
         catalog = self._workspace.catalog

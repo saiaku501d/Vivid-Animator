@@ -19,6 +19,7 @@ from ..core.model import (
     Session,
     SortingRule,
     SpriteObject,
+    TagGroup,
 )
 from .migrations import SCHEMA_VERSION
 
@@ -35,7 +36,7 @@ def encode(document: Document) -> Raw:
         "sorting_rules": [asdict(rule) for rule in project.sorting_rules],
         "name_separator": project.name_separator,
         "folders": _encode_locations(project.folders),
-        "tags": sorted(project.tags),
+        "tag_groups": [asdict(group) for group in project.tag_groups],
         "animations": {
             id: {**asdict(anim), "tags": sorted(anim.tags)}
             for id, anim in project.animations.items()
@@ -67,7 +68,7 @@ def decode(raw: Raw) -> Document:
         folders=frozenset(_location(folder) for folder in raw["folders"]),
         animations=animations,
         name_separator=raw["name_separator"],
-        tags=frozenset(raw["tags"]).union(*(anim.tags for anim in animations.values())),
+        tag_groups=_tag_groups(raw["tag_groups"], animations.values()),
         naming_rules=dict(raw["naming_rules"]),
         sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
     )
@@ -77,6 +78,15 @@ def decode(raw: Raw) -> Document:
             profile, version_id, frozenset(_location(folder) for folder in session["expanded"])
         ),
     )
+
+
+def _tag_groups(raw: list[Raw], animations: Iterable[Animation]) -> tuple[TagGroup, ...]:
+    groups = [TagGroup(group["name"], tuple(group["tags"])) for group in raw]
+    known = {tag for group in groups for tag in group.tags}
+    unknown = {tag for animation in animations for tag in animation.tags} - known
+    loose = [tag for group in groups if not group.name for tag in group.tags]
+    named = (group for group in groups if group.name)
+    return (*named, TagGroup("", (*loose, *sorted(unknown))))
 
 
 def _encode_locations(locations: Iterable[Location]) -> list[Raw]:

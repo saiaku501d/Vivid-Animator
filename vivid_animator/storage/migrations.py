@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 class UnsupportedSchemaError(Exception):
@@ -159,4 +159,22 @@ def _from_3_to_4(old: Raw) -> Raw:
     }
 
 
-_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3, 3: _from_3_to_4}
+def _from_4_to_5(old: Raw) -> Raw:
+    """Теґи отримують папки й порядок. Спочатку він той, що й був у списку: за абеткою."""
+    alphabet = "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+
+    def order(tag: str) -> list[int]:
+        return [
+            ord("а") + alphabet.index(char) if char in alphabet else ord(char)
+            for char in tag.lower()
+        ]
+
+    rest = {key: value for key, value in old.items() if key != "tags"}
+    return {
+        **rest,
+        "schema_version": 5,
+        "tag_groups": [{"name": "", "tags": sorted(old["tags"], key=order)}],
+    }
+
+
+_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3, 3: _from_3_to_4, 4: _from_4_to_5}

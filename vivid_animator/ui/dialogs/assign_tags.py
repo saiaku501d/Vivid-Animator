@@ -10,15 +10,14 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from ...core.model import Project
 from ...services.workspace import Workspace
-from ..helpers import dialog_buttons, make_button, name_order
+from ..helpers import dialog_buttons, make_button
+from ..tag_tree import TagChecklist
 
 _NONE, _SOME, _ALL = (
     Qt.CheckState.Unchecked,
@@ -38,21 +37,22 @@ class AssignTagsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Теґи анімацій")
         self.resize(420, 480)
-        self._list = QListWidget()
+        self._list = TagChecklist()
+        self._list.show_tags(project)
         self._before: dict[str, Qt.CheckState] = {}
-        self._rows: dict[str, QListWidgetItem] = {}
 
         animations = [project.animations[id] for id in animation_ids]
-        for tag in sorted(project.tags, key=name_order()):
+        for tag in project.tags:
             having = [anim for anim in animations if tag in project.tags_of(anim)]
             by_name = all(tag not in anim.tags for anim in having)
             self._before[tag] = _ALL if len(having) == len(animations) else _SOME
             if not having:
                 self._before[tag] = _NONE
-            self._add_row(tag, self._before[tag])
+            self._list.set_state(tag, self._before[tag])
             if by_name and self._before[tag] == _ALL:
-                self._rows[tag].setText(f"{tag}  (з назви)")
-                self._rows[tag].setFlags(Qt.ItemFlag.NoItemFlags)
+                row = self._list.tag_rows[tag]
+                row.setText(0, f"{tag}  (з назви)")
+                row.setFlags(Qt.ItemFlag.NoItemFlags)
 
         self._new = QLineEdit()
         self._new.setPlaceholderText("Новий теґ")
@@ -76,9 +76,9 @@ class AssignTagsDialog(QDialog):
     def changes(self) -> tuple[list[str], list[str]]:
         """Теґи, які слід додати всім вибраним анімаціям, і ті, які слід зняти."""
         changed = {
-            tag: row.checkState()
-            for tag, row in self._rows.items()
-            if row.checkState() != self._before.get(tag, _NONE)
+            tag: self._list.state(tag)
+            for tag in self._list.tag_rows
+            if self._list.state(tag) != self._before.get(tag, _NONE)
         }
         return (
             [tag for tag, state in changed.items() if state == _ALL],
@@ -89,22 +89,16 @@ class AssignTagsDialog(QDialog):
         self._add_typed()  # набране, але не додане кнопкою, теж враховується
         super().accept()
 
-    def _add_row(self, tag: str, state: Qt.CheckState) -> None:
-        row = QListWidgetItem(tag)
-        row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-        row.setCheckState(state)
-        self._list.addItem(row)
-        self._rows[tag] = row
-
     def _add_typed(self) -> None:
         typed = self._new.text().strip()
         self._new.clear()
         if not typed:
             return
-        known = {tag.casefold(): tag for tag in self._rows}
+        known = {tag.casefold(): tag for tag in self._list.tag_rows}
         tag = known.get(typed.casefold())
         if tag is None:
-            self._add_row(typed, _ALL)
-        else:
-            self._rows[tag].setCheckState(_ALL)
-        self._list.scrollToItem(self._rows[tag or typed])
+            tag = typed
+            self._list.add_tag(tag)
+        if self._list.state(tag) != _ALL:
+            self._list.set_state(tag, _ALL)
+        self._list.scrollToItem(self._list.tag_rows[tag])

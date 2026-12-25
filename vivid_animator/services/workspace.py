@@ -266,15 +266,30 @@ class Workspace(QObject):
 
     # --- Теґи ---
 
-    def add_tags(self, tags: Sequence[str]) -> None:
+    def add_tags(self, tags: Sequence[str], group: str = "") -> None:
         label = "Новий теґ" if len(tags) == 1 else "Нові теґи"
-        self._commit(label, edits.add_tags(self._project, tags))
+        self._commit(label, edits.add_tags(self._project, tags, group))
 
     def rename_tag(self, old: str, new: str) -> None:
         self._commit("Перейменування теґу", edits.rename_tag(self._project, old, new))
 
-    def delete_tag(self, tag: str) -> None:
-        self._commit("Видалення теґу", edits.delete_tag(self._project, tag))
+    def delete_tags(self, tags: Sequence[str], groups: Sequence[str] = ()) -> None:
+        """Видаляє теґи й папки; невибрані теґи з цих папок лишаються."""
+        project = edits.delete_tag_groups(edits.delete_tags(self._project, tags), groups)
+        self._commit("Видалення теґів" if tags else "Видалення папки теґів", project)
+
+    def add_tag_group(self, name: str, tags: Sequence[str] = ()) -> None:
+        self._commit("Нова папка теґів", edits.add_tag_group(self._project, name, tags))
+
+    def rename_tag_group(self, old: str, new: str) -> None:
+        project = edits.rename_tag_group(self._project, old, new)
+        self._commit("Перейменування папки теґів", project)
+
+    def move_tags(self, tags: Sequence[str], group: str, index: int) -> None:
+        self._commit("Порядок теґів", edits.move_tags(self._project, tags, group, index))
+
+    def move_tag_groups(self, names: Sequence[str], index: int) -> None:
+        self._commit("Порядок теґів", edits.move_tag_groups(self._project, names, index))
 
     def change_tags(
         self, animation_ids: Sequence[str], add: Sequence[str], remove: Sequence[str]

@@ -12,14 +12,16 @@ from .model import Animation, Project
 class AnimationFilter:
     text: str = ""
     tags: frozenset[str] = frozenset()
+    any_tag: bool = False  # досить одного з `tags`, а не всіх
 
     def __bool__(self) -> bool:
         return bool(self.tags or self.text.strip())
 
     def matches(self, project: Project, animation: Animation) -> bool:
-        """Анімація мусить мати всі теґи і всі слова: в повній назві або теґах."""
+        """Чи має анімація потрібні теґи і всі слова: в повній назві або теґах."""
         tags = project.tags_of(animation)
-        if not self.tags <= tags:
+        found = self.tags.intersection(tags)
+        if self.tags and not (found if self.any_tag else found == self.tags):
             return False
         searched = " ".join((project.full_name(animation), *tags)).lower()
         return all(word in searched for word in self.text.lower().split())

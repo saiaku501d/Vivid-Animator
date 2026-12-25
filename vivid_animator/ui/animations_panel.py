@@ -11,14 +11,12 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
-    QPushButton,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from ..core.edits import Items
-from ..core.filtering import AnimationFilter, tag_usage
+from ..core.filtering import AnimationFilter
 from ..core.model import Location
 from ..services.export import ExportService
 from ..services.workspace import Workspace
@@ -29,7 +27,8 @@ from .dialogs.distribute import DistributeDialog
 from .dialogs.move import MoveDialog
 from .dialogs.sorting import SortingDialog
 from .dialogs.tags import TagsDialog
-from .helpers import ask_text, confirm, make_button, name_order, showing_edit_errors
+from .helpers import ask_text, confirm, make_button, showing_edit_errors
+from .tag_filter import TagFilter
 
 
 class AnimationsPanel(QWidget):
@@ -38,7 +37,7 @@ class AnimationsPanel(QWidget):
         self._workspace = workspace
         self._exporter = exporter
         self._opened: str | None = None  # анімація, відкрита під час останнього оновлення
-        self._tags: frozenset[str] = frozenset()  # за якими теґами зараз відфільтровано
+        self._browse_all = False  # показувати всі профілі, навіть коли нічого не шукають
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -66,26 +65,18 @@ class AnimationsPanel(QWidget):
 
         self._search = QLineEdit()
         self._search.setObjectName("search")
-        self._search.setPlaceholderText("🔍 Пошук за назвою, папкою або теґом")
+        self._search.setPlaceholderText("🔍 Пошук у всіх профілях: назва, папка, теґ")
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._refresh_tree)
 
-        self._tag_menu = QMenu(self)
-        self._tag_menu.aboutToShow.connect(self._fill_tag_menu)
-        self._tag_button = QPushButton()
-        self._tag_button.setMenu(self._tag_menu)
-        # Довгий перелік теґів не має розширювати панель.
-        self._tag_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._reset_tags_button = make_button(
-            "✖", lambda: self._filter_by_tags(frozenset()), tooltip="Показати з будь-якими теґами"
-        )
-        self._reset_tags_button.setMaximumWidth(36)
+        self._tag_filter = TagFilter()
+        self._tag_filter.changed.connect(self._refresh_tree)
+        self._tag_filter.manage_requested.connect(self._manage_tags)
         self._everywhere = QCheckBox("Усі профілі")
         self._everywhere.setObjectName("everywhere")
         self._everywhere.toggled.connect(self._on_everywhere_toggled)
         filter_row = QHBoxLayout()
-        filter_row.addWidget(self._tag_button, 1)
-        filter_row.addWidget(self._reset_tags_button)
+        filter_row.addWidget(self._tag_filter, 1)
         filter_row.addWidget(self._everywhere)
 
         self._tree = AnimationTree()
@@ -147,8 +138,8 @@ class AnimationsPanel(QWidget):
                 self._profiles.addItems(profiles)
             self._profiles.setCurrentText(workspace.session.profile)
 
+        self._tag_filter.refresh(workspace.project)  # видалені теґи більше не фільтрують
         opened, self._opened = self._opened, workspace.animation_id
-        self._tags &= workspace.project.tags
         if (
             workspace.animation
             and workspace.animation_id != opened
@@ -158,41 +149,26 @@ class AnimationsPanel(QWidget):
         self._refresh_tree()
 
     def _filter(self) -> AnimationFilter:
-        return AnimationFilter(self._search.text().strip(), self._tags)
+        tags = self._tag_filter
+        return AnimationFilter(self._search.text().strip(), tags.tags, tags.any_tag)
 
     def _reset_filter(self) -> None:
-        self._tags = frozenset()
+        self._tag_filter.clear()
         with QSignalBlocker(self._search):
             self._search.clear()
 
     def _refresh_tree(self) -> None:
-        # Теґ об'єднує розкидане по профілях, тож із ним завжди видно всі.
-        everywhere = self._everywhere.isChecked() or bool(self._tags)
-        self._tree.refresh(self._workspace, self._filter(), all_profiles=everywhere)
-
-        names = " + ".join(sorted(self._tags, key=name_order()))
-        self._tag_button.setText(f"🏷️ {names or 'Теґи'}".replace("&", "&&"))
-        self._tag_button.setToolTip(names or "Показати лише анімації з певними теґами")
-        self._reset_tags_button.setVisible(bool(self._tags))
-        self._everywhere.setEnabled(not self._tags)
+        self._tag_filter.refresh(self._workspace.project)
+        shown = self._filter()
+        everywhere = self._browse_all or bool(shown)  # пошук завжди в усіх профілях
+        with QSignalBlocker(self._everywhere):
+            self._everywhere.setChecked(everywhere)
+        self._everywhere.setEnabled(not shown)
+        self._tree.refresh(self._workspace, shown, all_profiles=everywhere)
         self._update_buttons()
 
-    def _filter_by_tags(self, tags: frozenset[str]) -> None:
-        self._tags = tags
-        self._refresh_tree()
-
-    def _fill_tag_menu(self) -> None:
-        self._tag_menu.clear()
-        usage = tag_usage(self._workspace.project)
-        for tag in sorted(usage, key=name_order()):
-            entry = self._tag_menu.addAction(f"{tag}  ({usage[tag]})".replace("&", "&&"))
-            entry.setCheckable(True)
-            entry.setChecked(tag in self._tags)
-            entry.triggered.connect(lambda _, tag=tag: self._filter_by_tags(self._tags ^ {tag}))
-        self._tag_menu.addSeparator()
-        self._tag_menu.addAction("⚙️ Керувати теґами…", self._manage_tags)
-
     def _on_everywhere_toggled(self, on: bool) -> None:
+        self._browse_all = on
         if on:
             current = Location(self._workspace.session.profile)
             self._workspace.set_folder_expanded(current, True)
@@ -200,9 +176,8 @@ class AnimationsPanel(QWidget):
 
     def _select_profile(self, profile: str) -> None:
         """Користувач хоче бачити саме цей профіль."""
-        with QSignalBlocker(self._everywhere):
-            self._everywhere.setChecked(False)
-        self._tags = frozenset()
+        self._browse_all = False
+        self._reset_filter()
         self._workspace.select_profile(profile)
 
     def _update_buttons(self) -> None:

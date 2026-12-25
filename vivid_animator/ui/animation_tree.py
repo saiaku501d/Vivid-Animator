@@ -5,16 +5,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
-from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QDragMoveEvent, QDropEvent
-from PyQt6.QtWidgets import QAbstractItemView, QTreeWidget, QTreeWidgetItem
+from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal
+from PyQt6.QtWidgets import QAbstractItemView, QTreeWidgetItem
 
 from ..core.edits import Items
 from ..core.filtering import AnimationFilter
 from ..core.model import Animation, Location, Project
 from ..services.workspace import Workspace
+from .drop_tree import DropTree, Where
 from .helpers import name_order
 
 # Вузол дерева: id анімації або розташування папки чи профілю.
@@ -92,12 +92,12 @@ def build_items(
 
 
 def _tooltip(project: Project, animation: Animation) -> str:
-    tags = sorted(project.tags_of(animation), key=name_order())
+    tags = project.tags_of(animation)
     name = project.full_name(animation)
     return f"{name}\n🏷️ {', '.join(tags)}" if tags else name
 
 
-class AnimationTree(QTreeWidget):
+class AnimationTree(DropTree):
     selection_changed = pyqtSignal()
     folder_toggled = pyqtSignal(object, bool)  # Location, чи розгорнуто
     items_dropped = pyqtSignal(object, object)  # Items, Location
@@ -112,7 +112,6 @@ class AnimationTree(QTreeWidget):
         self._opened: str | None = None  # анімація, відкрита під час останнього оновлення
         self.setHeaderHidden(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.itemSelectionChanged.connect(self.selection_changed)
         self.itemExpanded.connect(lambda item: self._on_toggled(item, True))
         self.itemCollapsed.connect(lambda item: self._on_toggled(item, False))
@@ -224,38 +223,16 @@ class AnimationTree(QTreeWidget):
         if not self._filter:  # під час пошуку стан папок не запам'ятовується
             self.folder_toggled.emit(item.node, expanded)
 
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        super().dragMoveEvent(event)
-        if event.source() is self and self._can_drop(self._drop_target(event)):
-            event.accept()
-        else:
-            event.ignore()
-
-    def dropEvent(self, event: QDropEvent) -> None:
-        items, target = self.selected_items(), self._drop_target(event)
-        allowed = event.source() is self and self._can_drop(target)
-        # IgnoreAction – щоб Qt не видалив перетягнуті рядки самостійно.
-        event.setDropAction(Qt.DropAction.IgnoreAction)
-        event.accept()
-        self.setState(QAbstractItemView.State.NoState)
-        self.viewport().update()
-        if allowed:
-            QTimer.singleShot(0, lambda: self.items_dropped.emit(items, target))
-
-    def _drop_target(self, event: QDropEvent) -> Location | None:
+    def plan_drop(self, item: QTreeWidgetItem | None, where: Where) -> Callable[[], None] | None:
         """Порядок у дереві завжди абетковий, тож важить лише папка під курсором."""
-        item = self.itemAt(event.position().toPoint())
         while item is not None and not isinstance(item.node, Location):
             item = item.parent()
-        if item is None:  # порожнє місце – корінь профілю, якщо він у списку один
-            return None if self._with_profiles else self._root
-        return item.node
-
-    def _can_drop(self, target: Location | None) -> bool:
-        items = self.selected_items()
-        if target is None or not items:
-            return False
-        return not any(folder.contains(target) for folder in items.folders)
+        if item is None and self._with_profiles:
+            return None  # незрозуміло, у який профіль
+        items, target = self.selected_items(), item.node if item else self._root
+        if not items or any(folder.contains(target) for folder in items.folders):
+            return None
+        return lambda: self.items_dropped.emit(items, target)
 
 
 def _is_revealed(item: QTreeWidgetItem) -> bool:

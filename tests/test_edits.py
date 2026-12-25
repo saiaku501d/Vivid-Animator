@@ -307,21 +307,21 @@ def test_tag_covers_every_animation_with_it_in_the_name():
         "Сайомісон": [],
     }
     project = edits.add_animation(project, "new", animation("Аой.Ліс"))
-    assert project.tags_of(project.animations["new"]) == {"Аой"}
+    assert project.tags_of(project.animations["new"]) == ("Аой",)
 
 
 def test_tags_are_assigned_and_removed_by_hand():
     project = edits.add_tags(project_with(animation("А.Б"), animation("В")), ["А"])
     project = edits.change_tags(project, ["0", "1"], add=["А", "Г"])
     assert tagged(project) == {"А.Б": ["А", "Г"], "В": ["А", "Г"]}
-    assert project.tags == {"А", "Г"}
+    assert project.tags == ("А", "Г")
 
     renamed = edits.rename_animation(project, "0", "Д.Б")
     assert tagged(renamed)["Д.Б"] == ["Г"]  # "А" було лише з назви
 
     project = edits.change_tags(project, ["0", "1"], remove=["А"])
     assert tagged(project) == {"А.Б": ["А", "Г"], "В": ["Г"]}
-    assert tagged(edits.delete_tag(project, "Г")) == {"А.Б": ["А"], "В": []}
+    assert tagged(edits.delete_tags(project, ["Г"])) == {"А.Б": ["А"], "В": []}
 
 
 def test_renamed_tag_stays_on_the_same_animations():
@@ -329,7 +329,7 @@ def test_renamed_tag_stays_on_the_same_animations():
     project = edits.change_tags(project, ["1"], add=["А"])
     renamed = edits.rename_tag(project, "А", "Аой")
     assert tagged(renamed) == {"А.Б": ["Аой"], "В": ["Аой"], "Г": []}
-    assert renamed.tags == {"Аой"}
+    assert renamed.tags == ("Аой",)
     case_only = edits.rename_tag(project, "А", "а")
     assert tagged(case_only) == {"А.Б": ["а"], "В": ["а"], "Г": []}
     assert not case_only.animations["0"].tags  # і далі береться з назви
@@ -358,6 +358,45 @@ def test_filter_needs_all_tags_and_all_words():
     assert found("", "Сайомі", "Аой") == ["0"]
     assert found("сон", "Аой") == ["0"]
     assert found("аой") == ["0", "2"]  # слово може бути й у теґу
+
+    either = AnimationFilter("", frozenset({"Аой", "Сайомі"}), any_tag=True)
+    assert all(either.matches(project, a) for a in project.animations.values())
+    assert not either.matches(project, animation("Інше"))
+
+
+def groups(project):
+    return [(g.name, "".join(g.tags)) for g in project.tag_groups]
+
+
+def test_tag_folders_and_order():
+    project = edits.add_tags(Project(), "абвгд")
+    project = edits.add_tag_group(project, "П", ["д", "б"])
+    project = edits.add_tag_group(project, "Р")
+    assert groups(project) == [("П", "бд"), ("Р", ""), ("", "авг")]
+
+    project = edits.move_tags(project, ["г", "б"], "Р")
+    assert groups(project) == [("П", "д"), ("Р", "бг"), ("", "ав")]
+    project = edits.add_tags(project, ["е"], "Р")
+    assert project.tags == tuple("дбгеав")
+    assert edits.rename_tag(project, "г", "ж").tags == tuple("дбжеав")  # місце те саме
+
+    project = edits.move_tag_groups(project, ["Р"], 0)
+    assert groups(project) == [("Р", "бге"), ("П", "д"), ("", "ав")]
+    project = edits.rename_tag_group(project, "Р", "С")
+    project = edits.delete_tag_groups(project, ["С"])
+    assert groups(project) == [("П", "д"), ("", "авбге")]
+    for name in ("п", " "):
+        with pytest.raises(EditError):
+            edits.add_tag_group(project, name)
+
+
+@pytest.mark.parametrize(
+    ("tags", "index", "expected"),
+    [("а", 3, "бваг"), ("г", 0, "габв"), ("ав", 2, "бавг"), ("бг", 4, "авбг"), ("б", 1, "абвг")],
+)
+def test_tags_are_placed_where_they_were_dropped(tags, index, expected):
+    project = edits.move_tags(edits.add_tags(Project(), "абвг"), tags, "", index)
+    assert "".join(project.tags) == expected
 
 
 def test_possible_tags_come_from_repeated_name_parts():
