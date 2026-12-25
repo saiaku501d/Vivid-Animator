@@ -1,3 +1,6 @@
+import itertools
+import random
+
 import pytest
 
 from vivid_animator.core import edits
@@ -188,13 +191,83 @@ def test_distribute_by_name_keeps_full_names():
     assert places(result) == {
         "p:Анімація/Сайомі/Відпочинок",
         "p:Анімація/Сайомі/Дім/Сон",
-        "p:Анімація/Сайомі",  # анімація поруч з однойменною папкою
+        "p:Анімація/Сайомі/Сайомі",  # називається як папка, тому лежить у ній
         "p:Інше",
         *(f"p:{name}" for name in odd),
     }
     full_names = [result.full_name(a) for a in result.animations.values()]
     assert full_names == names + odd
     assert edits.distribute_by_name(result, ".") == result
+
+
+VARIANTS = ("Анім.Перс.Дія", "Анім.Перс.Дія.1", "Анім.Перс.Дія.2", "Анім.Перс.Дім.Сон.Ніч")
+
+
+@pytest.mark.parametrize(
+    ("depth", "expected"),
+    [
+        (1, {"Анім/Перс.Дія", "Анім/Перс.Дія.1", "Анім/Перс.Дія.2", "Анім/Перс.Дім.Сон.Ніч"}),
+        (2, {"Анім/Перс/Дія", "Анім/Перс/Дія.1", "Анім/Перс/Дія.2", "Анім/Перс/Дім.Сон.Ніч"}),
+        (
+            3,
+            {
+                "Анім/Перс/Дія/Дія",
+                "Анім/Перс/Дія/1",
+                "Анім/Перс/Дія/2",
+                "Анім/Перс/Дім/Сон.Ніч",
+            },
+        ),
+    ],
+)
+def test_distribution_depth(depth, expected):
+    project = project_with(*(animation(name) for name in VARIANTS))
+    result = edits.distribute_by_name(project, ".", max_depth=depth)
+    assert places(result) == {f"p:{place}" for place in expected}
+    assert [result.full_name(a) for a in result.animations.values()] == list(VARIANTS)
+    # Глибину можна змінити й пізніше, вже з розкладеного.
+    for earlier in (None, 1, 2, 3):
+        other = edits.distribute_by_name(project, ".", max_depth=earlier)
+        assert edits.distribute_by_name(other, ".", max_depth=depth) == result
+
+
+def test_distribution_keeps_every_full_name_at_any_depth():
+    """Перебір коротких назв, зокрема з повторами частин на зразок "А.А.Б"."""
+    parts = ("А", "Б")
+    names = [".".join(n) for size in range(1, 5) for n in itertools.product(parts, repeat=size)]
+    rng = random.Random(1)
+    for _ in range(300):
+        chosen = rng.sample(names, rng.randint(1, 8))
+        project = project_with(*(animation(name) for name in chosen))
+        for depth in (rng.choice([None, 1, 2, 3]), rng.choice([None, 1, 2, 3])):
+            project = edits.distribute_by_name(project, ".", max_depth=depth)
+            assert [project.full_name(a) for a in project.animations.values()] == chosen
+            assert all(depth is None or len(f.path) <= depth for f in project.folders)
+            assert edits.distribute_by_name(project, ".", max_depth=depth) == project
+            for a in project.animations.values():  # ніхто не лежить поруч зі своєю папкою
+                assert a.is_main or a.location.child(a.name) not in project.folders
+
+
+def test_distribution_leaves_shallow_and_other_profiles_folders():
+    project = project_with(
+        animation("1", "А/Б/В"), animation("2", "А/Б/В", profile="q"), folders=["Порожня"]
+    )
+    result = edits.distribute_by_name(project, ".", "p", max_depth=1)
+    assert places(result) == {"p:А/Б.В.1", "p:Порожня/", "q:А/Б/В/2"}
+
+
+def test_main_animation_is_renamed_with_its_folder():
+    project = project_with(
+        animation("Дія", "Дія"), animation("1", "Дія"), animation("Дія", "Дія/Б")
+    )
+    renamed = edits.rename_folder(project, Location("p", ("Дія",)), "Рух")
+    assert [renamed.full_name(a) for a in renamed.animations.values()] == [
+        "Рух",
+        "Рух.1",
+        "Рух.Б.Дія",
+    ]
+    # Поза папкою повна назва була б та сама, тому така анімація може бути лише одна.
+    with pytest.raises(EditError, match="«Дія»"):
+        edits.add_animation(project, "new", animation("Дія"))
 
 
 def test_distribute_within_one_profile_and_with_other_separator():

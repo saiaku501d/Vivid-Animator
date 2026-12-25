@@ -249,7 +249,7 @@ class AnimationsPanel(QWidget):
         dialog = DistributeDialog(self, workspace.project, workspace.session.profile)
         if dialog.exec():
             with showing_edit_errors(self):
-                workspace.distribute_by_name(dialog.separator, dialog.profile)
+                workspace.distribute_by_name(dialog.separator, dialog.profile, dialog.max_depth)
 
     # --- Профілі ---
 

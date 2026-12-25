@@ -112,6 +112,15 @@ class Animation:
     export_format: str = DEFAULT_EXPORT_FORMAT
     objects: tuple[SpriteObject, ...] = ()
 
+    @property
+    def is_main(self) -> bool:
+        """Головна анімація папки: має ту саму назву, що й папка, де лежить.
+
+        У повній назві ця частина не повторюється: "Дія" в папці "Дія" – це "Дія",
+        а її сусідка "1" – "Дія.1".
+        """
+        return bool(self.location.path) and self.location.path[-1] == self.name
+
 
 @dataclass(frozen=True)
 class GameVersion:
@@ -145,7 +154,8 @@ class Project:
 
     def full_name(self, animation: Animation) -> str:
         """Назва разом з папками. Унікальна в проєкті; з неї складається ім'я файлу."""
-        return self.name_separator.join((*animation.location.path, animation.name))
+        path = animation.location.path
+        return self.name_separator.join(path if animation.is_main else (*path, animation.name))
 
     def animations_in(self, location: Location) -> list[str]:
         """Id анімацій у папці та всіх вкладених, за абеткою повних назв."""

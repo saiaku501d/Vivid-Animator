@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QLabel,
     QLineEdit,
+    QSpinBox,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -31,6 +32,11 @@ class DistributeDialog(QDialog):
 
         self._separator = QLineEdit(project.name_separator)
         self._separator.textChanged.connect(self._update_preview)
+        self._depth = QSpinBox()
+        self._depth.setRange(0, 20)
+        self._depth.setSpecialValueText("без обмежень")  # для 0
+        self._depth.setSuffix(" рівн.")
+        self._depth.valueChanged.connect(self._update_preview)
         self._scope = QComboBox()
         self._scope.addItems([f"Лише профіль «{profile}»", "Усі профілі"])
         self._scope.currentIndexChanged.connect(self._update_preview)
@@ -45,11 +51,13 @@ class DistributeDialog(QDialog):
 
         form = QFormLayout()
         form.addRow("Роздільник у назвах:", self._separator)
+        form.addRow("Найбільша глибина папок:", self._depth)
         form.addRow("Де:", self._scope)
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Кожна частина назви, крім останньої, стане папкою. "
-            "Це разова дія: папки потім можна змінювати як завгодно."
+            "Кожна частина назви, крім останньої, стане папкою. Якщо папок уже досить, "
+            "решта частин лишиться в назві. Анімація, що називається як папка, буде першою "
+            "в цій папці.\nЦе разова дія: папки потім можна змінювати як завгодно."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -68,11 +76,16 @@ class DistributeDialog(QDialog):
         """None – усі профілі."""
         return self._profile if self._scope.currentIndex() == 0 else None
 
+    @property
+    def max_depth(self) -> int | None:
+        """None – без обмежень."""
+        return self._depth.value() or None
+
     def _update_preview(self) -> None:
         self._preview.clear()
         self._ok.setEnabled(False)
         try:
-            result = distribute_by_name(self._project, self.separator, self.profile)
+            result = distribute_by_name(self._project, self.separator, self.profile, self.max_depth)
         except EditError as error:
             self._summary.setText(f"⚠️ {error}")
             return
@@ -83,6 +96,9 @@ class DistributeDialog(QDialog):
             f"Анімацій буде розкладено: {len(moved)}, "
             f"нових папок: {len(after.folders - before.folders)}."
         )
+        removed = before.folders - after.folders
+        if removed:
+            text += f" Зникне глибших папок: {len(removed)}."
         renamed = [
             (before.full_name(before.animations[id]), after.full_name(after.animations[id]))
             for id in moved
@@ -93,7 +109,7 @@ class DistributeDialog(QDialog):
         elif moved:
             text += " Імена файлів експорту не зміняться."
         self._summary.setText(text)
-        self._ok.setEnabled(bool(moved))
+        self._ok.setEnabled(bool(moved or removed))
 
         for profile in [self.profile] if self.profile else after.profiles:
             rows, _ = build_items(after, profile)

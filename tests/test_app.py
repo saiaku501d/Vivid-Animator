@@ -410,6 +410,43 @@ def test_distribute_dialog_shows_result_before_applying(app, monkeypatch):
     assert app.rows() == ["📁 А  (3)", "  📁 Сайомі  (3)", "📁 Б  (1)", "  Ліс", "Окрема"]
 
 
+def test_list_is_sorted_by_ukrainian_alphabet_and_numbers(app):
+    app.add_animations("Дія.10", "дія.2", "Ящик", "Їжа", "Дім", "Докі", "Зима", "Ґава", "Гора")
+    expected = ["Гора", "Ґава", "Дім", "дія.2", "Дія.10", "Докі", "Зима", "Їжа", "Ящик"]
+    assert app.rows() == expected
+
+
+def test_distribute_dialog_limits_depth_and_can_change_it_later(app, monkeypatch):
+    app.add_animations("А.Дія", "А.Дія.1", "А.Дія.2", "А.Дім.Сон.Ніч")
+    names = app.names()
+
+    def distribute(depth):
+        def accept(dialog):
+            dialog._depth.setValue(depth)
+            summaries.append(dialog._summary.text())
+            return dialog._ok.isEnabled()
+
+        monkeypatch.setattr(DistributeDialog, "exec", accept)
+        app.click("Розкласти за назвою")
+
+    summaries = []
+    distribute(0)
+    app.animations._items[folder("А", "Дія")].setExpanded(True)
+    assert app.rows() == [
+        "📁 А  (4)",
+        "  📁 Дім  (1)",
+        "  📁 Дія  (3)",
+        "    Дія",  # головна – перша в папці
+        "    1",
+        "    2",
+    ]
+    distribute(1)
+    assert app.rows() == ["📁 А  (4)", "  Дім.Сон.Ніч", "  Дія", "  Дія.1", "  Дія.2"]
+    assert "Зникне глибших папок: 3." in summaries[-1]
+    assert "не зміняться" in summaries[-1]
+    assert app.names() == names
+
+
 def test_distribute_dialog_warns_about_changed_file_names(app, monkeypatch):
     app.add_animations("А.Б", "в-г")
     app.workspace.distribute_by_name(".", None)

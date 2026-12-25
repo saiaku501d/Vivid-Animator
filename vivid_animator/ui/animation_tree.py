@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
+from collections.abc import Callable
+from typing import Any
+
+from PyQt6.QtCore import QCollator, QLocale, QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDragMoveEvent, QDropEvent
 from PyQt6.QtWidgets import QAbstractItemView, QTreeWidget, QTreeWidgetItem
 
@@ -34,7 +37,7 @@ def matches(project: Project, animation: Animation, query: str) -> bool:
 def build_items(
     project: Project, profile: str, query: str = ""
 ) -> tuple[list[NodeItem], dict[Node, NodeItem]]:
-    """Рядки профілю: спершу папки, потім анімації, за абеткою.
+    """Рядки профілю: головна анімація папки, вкладені папки, решта анімацій – за абеткою.
 
     `query` лишає анімації, що йому відповідають (див. `matches`), та їхні папки.
     Повертає рядки верхнього рівня і всі рядки за вузлами.
@@ -57,18 +60,29 @@ def build_items(
         items[item.node] = item
         if parent == root:
             top_level.append(item)
+        elif isinstance(item.node, str) and project.animations[item.node].is_main:
+            items[parent].insertChild(0, item)
         else:
             items[parent].addChild(item)
 
     # Батьківська папка завжди має коротший шлях, тому додається раніше за вкладені.
-    for folder in sorted(counts, key=lambda f: (len(f.path), f.name.lower(), f.name)):
+    by_name = _name_order()
+    for folder in sorted(counts, key=lambda f: (len(f.path), by_name(f.name))):
         add(NodeItem(f"📁 {folder.name}  ({counts[folder]})", folder), folder.parent)
-    for id in sorted(animations, key=lambda id: project.animations[id].name.lower()):
+    for id in sorted(animations, key=lambda id: by_name(project.animations[id].name)):
         animation = project.animations[id]
         item = NodeItem(animation.name, id)
         item.setToolTip(0, project.full_name(animation))
         add(item, animation.location)
     return top_level, items
+
+
+def _name_order() -> Callable[[str], Any]:
+    """Ключ сортування за українською абеткою і числами за величиною ("2" перед "10")."""
+    collator = QCollator(QLocale(QLocale.Language.Ukrainian))
+    collator.setNumericMode(True)
+    collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+    return collator.sortKey
 
 
 class AnimationTree(QTreeWidget):

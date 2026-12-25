@@ -89,12 +89,17 @@ def add_folder(project: Project, folder: Location) -> Project:
 
 
 def rename_folder(project: Project, folder: Location, name: str) -> Project:
+    """Перейменовує папку разом з її головною анімацією (див. `Animation.is_main`)."""
     renamed = folder.parent.child(_required(name))
     if renamed == folder:
         return project
     if renamed in project.folders:
         raise EditError(f"Папка «{renamed.name}» тут уже є.")
-    return _checked(_relocate(project, folder, renamed))
+    main = [id for id, a in project.animations.items() if a.location == folder and a.is_main]
+    project = _relocate(project, folder, renamed)
+    for animation_id in main:
+        project = update_animation(project, animation_id, name=renamed.name)
+    return _checked(project)
 
 
 def move_items(project: Project, items: Items, target: Location) -> Project:
@@ -121,10 +126,18 @@ def delete_items(project: Project, items: Items) -> Project:
     )
 
 
-def distribute_by_name(project: Project, separator: str, profile: str | None = None) -> Project:
+def distribute_by_name(
+    project: Project,
+    separator: str,
+    profile: str | None = None,
+    max_depth: int | None = None,
+) -> Project:
     """Розкладає анімації в папки за частинами назви: "А.Б.В" → папка А / Б, назва "В".
 
-    `profile` None – в усіх профілях. Назви з порожніми частинами ("А..Б") лишаються як є.
+    `profile` None – в усіх профілях. Глибше за `max_depth` папок не буде: решта частин
+    лишається в назві, а наявні глибші папки згортаються в назви так само.
+    Анімація, що називається як папка, стає в ній головною (див. `Animation.is_main`).
+    Назви з порожніми частинами ("А..Б") не діляться.
     """
     if not separator:
         raise EditError("Вкажіть роздільник.")
@@ -132,15 +145,50 @@ def distribute_by_name(project: Project, separator: str, profile: str | None = N
         # Повні назви, а отже й імена файлів експорту, лишаться такими, як були.
         project = replace(project, name_separator=separator)
 
-    def distribute(animation: Animation) -> Animation:
-        *folders, name = animation.name.split(separator)
-        in_scope = profile is None or animation.location.profile == profile
-        if not in_scope or not name.strip() or not all(part.strip() for part in folders):
-            return animation
-        location = replace(animation.location, path=(*animation.location.path, *folders))
-        return replace(animation, name=name, location=location)
+    def in_scope(location: Location) -> bool:
+        return profile is None or location.profile == profile
 
-    return _checked(replace(project, animations=_map_animations(project, distribute)))
+    def split(animation: Animation) -> tuple[tuple[str, ...], list[str]]:
+        """Папки, у яких анімація лежить зараз, і частини її назви."""
+        path = animation.location.path
+        parts = animation.name.split(separator)
+        if animation.is_main or not all(part.strip() for part in parts):
+            parts = [animation.name]
+        return (path[:-1] if animation.is_main else path), parts
+
+    def place(animation: Animation) -> Animation:
+        if not in_scope(animation.location):
+            return animation
+        folders, parts = split(animation)
+        path = (*folders, *parts[:-1])[:max_depth]
+        while True:
+            if len(path) >= len(folders):
+                name = separator.join(parts[len(path) - len(folders) :])
+            else:
+                name = project.name_separator.join((*folders[len(path) :], animation.name))
+            placed = replace(animation, name=name, location=replace(animation.location, path=path))
+            if not placed.is_main:
+                return placed
+            path = path[:-1]  # "А.А" – не головна анімація папки "А", а окрема назва
+
+    folders = frozenset(
+        folder
+        for folder in project.folders
+        if not in_scope(folder) or folder.path == folder.path[:max_depth]
+    )
+    placed = with_all_folders(
+        replace(project, folders=folders, animations=_map_animations(project, place))
+    )
+
+    def put_into_own_folder(animation_id: str, animation: Animation) -> Animation:
+        path, parts = split(project.animations[animation_id])
+        own = replace(animation.location, path=(*path, *parts))
+        if not in_scope(own) or own not in placed.folders:
+            return animation
+        return replace(animation, name=own.name, location=own)
+
+    animations = {id: put_into_own_folder(id, anim) for id, anim in placed.animations.items()}
+    return _checked(replace(placed, animations=animations))
 
 
 def _relocate(project: Project, source: Location, target: Location) -> Project:

@@ -242,9 +242,11 @@ class Workspace(QObject):
         label = "Видалення папок" if items.folders else "Видалення анімацій"
         self._commit(label, edits.delete_items(self._project, items))
 
-    def distribute_by_name(self, separator: str, profile: str | None) -> None:
-        """Розкладає анімації в папки за назвами; `profile` None – в усіх профілях."""
-        project = edits.distribute_by_name(self._project, separator, profile)
+    def distribute_by_name(
+        self, separator: str, profile: str | None = None, max_depth: int | None = None
+    ) -> None:
+        """Розкладає анімації в папки за назвами (див. `edits.distribute_by_name`)."""
+        project = edits.distribute_by_name(self._project, separator, profile, max_depth)
         top_level = {f for f in project.folders - self._project.folders if len(f.path) == 1}
         self._commit("Розкладання за назвою", project, session=self._with_expanded(*top_level))
 
