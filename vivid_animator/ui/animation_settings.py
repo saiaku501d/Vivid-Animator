@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QSignalBlocker
+from PyQt6.QtCore import QEvent, QSignalBlocker, Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox
 
 from ..core.timeline import detected_frame_count
 from ..services.workspace import Workspace
+from .dialogs.assign_tags import edit_tags
+from .helpers import make_button
 
 
 class CounterBox(QSpinBox):
@@ -57,6 +59,13 @@ class AnimationSettingsPanel(QGroupBox):
         self._gif = QCheckBox("Експортувати у .GIF (замість .webp)")
         self._gif.toggled.connect(lambda on: update(export_format="gif" if on else "webp"))
 
+        self._tags = QLabel()
+        self._tags.setTextFormat(Qt.TextFormat.PlainText)
+        self._tags.setWordWrap(True)
+        tags_row = QHBoxLayout()
+        tags_row.addWidget(self._tags, 1)
+        tags_row.addWidget(make_button("🏷️ Змінити", self._edit_tags))
+
         frames_row = QHBoxLayout()
         frames_row.addWidget(self._frames)
         frames_row.addWidget(self._detected)
@@ -67,6 +76,7 @@ class AnimationSettingsPanel(QGroupBox):
         form.addRow("Кількість кадрів:", frames_row)
         form.addRow(self._single, self._target)
         form.addRow("", self._gif)
+        form.addRow("Теґи:", tags_row)
         workspace.changed.connect(self.refresh)
 
     def refresh(self) -> None:
@@ -74,6 +84,7 @@ class AnimationSettingsPanel(QGroupBox):
         self.setEnabled(animation is not None)
         if animation is None:
             self._detected.clear()
+            self._tags.clear()
             return
 
         with QSignalBlocker(self._target):
@@ -89,9 +100,15 @@ class AnimationSettingsPanel(QGroupBox):
             with QSignalBlocker(box):
                 box.setChecked(checked)
 
+        tags = self._workspace.project.tags_of(animation)
+        self._tags.setText(", ".join(tags) or "немає")
+
         catalog = self._workspace.catalog
         found = detected_frame_count(animation, catalog) if catalog else "…"
         self._detected.setText(f"(Знайдено кадрів: {found})")
+
+    def _edit_tags(self) -> None:
+        edit_tags(self, self._workspace, [self._workspace.animation_id])
 
 
 def _show_value(spin: QSpinBox, value: int) -> None:

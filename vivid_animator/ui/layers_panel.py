@@ -52,7 +52,7 @@ class LayersPanel(QGroupBox):
         animation = workspace.animation
         self.setEnabled(animation is not None)
         self._tree.show_objects(
-            workspace.animation_name,
+            workspace.animation_id,
             animation.objects if animation else (),
             workspace.project.naming_rules,
             workspace.catalog,

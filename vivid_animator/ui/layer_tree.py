@@ -7,17 +7,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from enum import Enum, auto
+from collections.abc import Callable, Mapping, Sequence
 
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QContextMenuEvent, QDragMoveEvent, QDropEvent
-from PyQt6.QtWidgets import QAbstractItemView, QMenu, QTreeWidget, QTreeWidgetItem
+from PyQt6.QtGui import QBrush, QColor, QContextMenuEvent
+from PyQt6.QtWidgets import QAbstractItemView, QMenu, QTreeWidgetItem
 
 from ..core.catalog import SpriteCatalog
 from ..core.edits import NodePath
 from ..core.model import Layer, SpriteObject
 from ..core.timeline import object_frame_count
+from .drop_tree import DropTree, Where
 
 _SETTING_LABELS = {
     "mirrored": "відзеркалення",
@@ -31,22 +31,7 @@ _SETTING_LABELS = {
 }
 
 
-class Where(Enum):
-    ABOVE = auto()
-    BELOW = auto()
-    ON = auto()
-    EMPTY_SPACE = auto()
-
-
-_WHERE = {
-    QAbstractItemView.DropIndicatorPosition.AboveItem: Where.ABOVE,
-    QAbstractItemView.DropIndicatorPosition.BelowItem: Where.BELOW,
-    QAbstractItemView.DropIndicatorPosition.OnItem: Where.ON,
-    QAbstractItemView.DropIndicatorPosition.OnViewport: Where.EMPTY_SPACE,
-}
-
-
-class LayerTree(QTreeWidget):
+class LayerTree(DropTree):
     node_toggled = pyqtSignal(object, bool)  # NodePath
     object_moved = pyqtSignal(int, int)
     layer_moved = pyqtSignal(object, int, int)  # NodePath, об'єкт, позиція
@@ -58,7 +43,6 @@ class LayerTree(QTreeWidget):
         self._objects: tuple[SpriteObject, ...] = ()
         self._shown: tuple | None = None
         self.setHeaderHidden(True)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setExpandsOnDoubleClick(False)
         self.itemChanged.connect(self._on_item_changed)
@@ -72,7 +56,7 @@ class LayerTree(QTreeWidget):
         naming_rules: Mapping[str, str],
         catalog: SpriteCatalog | None,
     ) -> None:
-        """`owner` – назва анімації; за її зміни згорнутість і вибір скидаються."""
+        """`owner` – id анімації; за її зміни згорнутість і вибір скидаються."""
         shown = (owner, objects, naming_rules, catalog)
         if shown == self._shown:
             return
@@ -155,34 +139,21 @@ class LayerTree(QTreeWidget):
         if menu.exec(event.globalPos()) is reset:
             self.overrides_cleared.emit(path)
 
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        super().dragMoveEvent(event)
-        if self._plan_drop(event) is None:
-            event.ignore()
-
-    def dropEvent(self, event: QDropEvent) -> None:
-        plan = self._plan_drop(event)
-        # IgnoreAction – щоб Qt не видалив перетягнутий рядок самостійно.
-        event.setDropAction(Qt.DropAction.IgnoreAction)
-        event.accept()
-        self.setState(QAbstractItemView.State.NoState)
-        self.viewport().update()
-        if plan is not None:
-            signal_name, *arguments = plan
-            QTimer.singleShot(0, lambda: getattr(self, signal_name).emit(*arguments))
-
-    def _plan_drop(self, event: QDropEvent) -> tuple | None:
+    def plan_drop(self, item: QTreeWidgetItem | None, where: Where) -> Callable[[], None] | None:
         source = self.selected_path()
-        if event.source() is not self or source is None:
+        if source is None:
             return None
-        item = self.itemAt(event.position().toPoint())
-        return plan_drop(
+        plan = plan_drop(
             self._objects,
             source,
             self._path(item) if item else None,
-            _WHERE[self.dropIndicatorPosition()] if item else Where.EMPTY_SPACE,
+            where,
             target_expanded=item.isExpanded() if item else False,
         )
+        if plan is None:
+            return None
+        signal_name, *arguments = plan
+        return lambda: getattr(self, signal_name).emit(*arguments)
 
 
 def plan_drop(

@@ -22,7 +22,7 @@ _DEBOUNCE_MS = 30
 class PreviewRequest:
     """Усе, від чого залежить картинка. Рівні запити дають однаковий результат."""
 
-    animation_name: str
+    animation_id: str
     layers: tuple[RenderLayer, ...]
     frames: Sequence[int]
     catalog: SpriteCatalog

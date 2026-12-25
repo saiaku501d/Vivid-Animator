@@ -21,7 +21,7 @@ class Snapshot:
 
     project: Project
     session: Session
-    animation_name: str | None
+    animation_id: str | None
 
 
 @dataclass(frozen=True)

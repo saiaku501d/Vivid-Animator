@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -13,9 +13,11 @@ from .model import (
     GameVersion,
     Layer,
     LayerSettings,
+    Location,
     Project,
     SortingRule,
     SpriteObject,
+    TagGroup,
 )
 
 Objects = tuple[SpriteObject, ...]
@@ -28,38 +30,328 @@ class EditError(Exception):
 # --- Анімації ---
 
 
-def add_animation(project: Project, name: str, animation: Animation) -> Project:
-    name = _new_animation_name(project, name)
-    return replace(project, animations={**project.animations, name: animation})
+def new_id() -> str:
+    return uuid.uuid4().hex[:8]
 
 
-def rename_animation(project: Project, old: str, new: str) -> Project:
-    if new.strip() == old:
-        return project
-    new = _new_animation_name(project, new)
-    animations = {new if n == old else n: anim for n, anim in project.animations.items()}
-    return replace(project, animations=animations)
+def add_animation(project: Project, animation_id: str, animation: Animation) -> Project:
+    animation = replace(animation, name=_required(animation.name))
+    return _checked(replace(project, animations={**project.animations, animation_id: animation}))
 
 
-def delete_animation(project: Project, name: str) -> Project:
-    animations = {n: anim for n, anim in project.animations.items() if n != name}
-    return replace(project, animations=animations)
+def rename_animation(project: Project, animation_id: str, name: str) -> Project:
+    return _checked(update_animation(project, animation_id, name=_required(name)))
 
 
-def update_animation(project: Project, name: str, **changes: Any) -> Project:
-    animation = replace(project.animations[name], **changes)
+def update_animation(project: Project, animation_id: str, **changes: Any) -> Project:
+    animation = replace(project.animations[animation_id], **changes)
     last_frame = max(0, animation.frames_count - 1)
     if animation.target_frame > last_frame:
         animation = replace(animation, target_frame=last_frame)
-    return replace(project, animations={**project.animations, name: animation})
+    return replace(project, animations={**project.animations, animation_id: animation})
 
 
-def _new_animation_name(project: Project, name: str) -> str:
+# --- Папки ---
+
+
+@dataclass(frozen=True)
+class Items:
+    """Вибрані в списку анімації (за id) та папки."""
+
+    animations: tuple[str, ...] = ()
+    folders: tuple[Location, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.animations or self.folders)
+
+    def outermost(self, project: Project) -> Items:
+        """Без того, що й так лежить в інших вибраних папках."""
+        folders = [
+            f for f in self.folders if not any(o != f and o.contains(f) for o in self.folders)
+        ]
+        animations = [
+            id
+            for id in self.animations
+            if not any(f.contains(project.animations[id].location) for f in folders)
+        ]
+        return Items(tuple(animations), tuple(folders))
+
+    def all_animations(self, project: Project) -> list[str]:
+        """Id усіх охоплених анімацій, зокрема вкладених у папки."""
+        inside = [id for folder in self.folders for id in project.animations_in(folder)]
+        return list(dict.fromkeys((*self.animations, *inside)))
+
+
+def add_folder(project: Project, folder: Location) -> Project:
+    folder = folder.parent.child(_required(folder.name))
+    if folder in project.folders:
+        raise EditError(f"Папка «{folder.name}» тут уже є.")
+    return _checked(replace(project, folders=project.folders | {folder}))
+
+
+def rename_folder(project: Project, folder: Location, name: str) -> Project:
+    """Перейменовує папку разом з її головною анімацією (див. `Animation.is_main`)."""
+    renamed = folder.parent.child(_required(name))
+    if renamed == folder:
+        return project
+    if renamed in project.folders:
+        raise EditError(f"Папка «{renamed.name}» тут уже є.")
+    main = [id for id, a in project.animations.items() if a.location == folder and a.is_main]
+    project = _relocate(project, folder, renamed)
+    for animation_id in main:
+        project = update_animation(project, animation_id, name=renamed.name)
+    return _checked(project)
+
+
+def move_items(project: Project, items: Items, target: Location) -> Project:
+    """Переносить вибране в `target`. Папки з однаковою назвою об'єднуються."""
+    items = items.outermost(project)
+    for folder in items.folders:
+        if folder.contains(target):
+            raise EditError(f"Папку «{folder.name}» не можна перенести в неї саму.")
+        project = _relocate(project, folder, target.child(folder.name))
+    for animation_id in items.animations:
+        project = update_animation(project, animation_id, location=target)
+    return _checked(project)
+
+
+def delete_items(project: Project, items: Items) -> Project:
+    """Видаляє вибране; папки – разом з усім вмістом."""
+    doomed = set(items.all_animations(project))
+    return replace(
+        project,
+        folders=frozenset(
+            f for f in project.folders if not any(d.contains(f) for d in items.folders)
+        ),
+        animations={id: anim for id, anim in project.animations.items() if id not in doomed},
+    )
+
+
+def distribute_by_name(
+    project: Project,
+    separator: str,
+    profile: str | None = None,
+    max_depth: int | None = None,
+) -> Project:
+    """Розкладає анімації в папки за частинами назви: "А.Б.В" → папка А / Б, назва "В".
+
+    `profile` None – в усіх профілях. Глибше за `max_depth` папок не буде: решта частин
+    лишається в назві, а наявні глибші папки згортаються в назви так само.
+    Анімація, що називається як папка, стає в ній головною (див. `Animation.is_main`).
+    Назви з порожніми частинами ("А..Б") не діляться.
+    """
+    if not separator:
+        raise EditError("Вкажіть роздільник.")
+    if not project.folders:
+        # Повні назви, а отже й імена файлів експорту, лишаться такими, як були.
+        project = replace(project, name_separator=separator)
+
+    def in_scope(location: Location) -> bool:
+        return profile is None or location.profile == profile
+
+    def split(animation: Animation) -> tuple[tuple[str, ...], list[str]]:
+        """Папки, у яких анімація лежить зараз, і частини її назви."""
+        path = animation.location.path
+        parts = animation.name.split(separator)
+        if animation.is_main or not all(part.strip() for part in parts):
+            parts = [animation.name]
+        return (path[:-1] if animation.is_main else path), parts
+
+    def place(animation: Animation) -> Animation:
+        if not in_scope(animation.location):
+            return animation
+        folders, parts = split(animation)
+        path = (*folders, *parts[:-1])[:max_depth]
+        while True:
+            if len(path) >= len(folders):
+                name = separator.join(parts[len(path) - len(folders) :])
+            else:
+                name = project.name_separator.join((*folders[len(path) :], animation.name))
+            placed = replace(animation, name=name, location=replace(animation.location, path=path))
+            if not placed.is_main:
+                return placed
+            path = path[:-1]  # "А.А" – не головна анімація папки "А", а окрема назва
+
+    folders = frozenset(
+        folder
+        for folder in project.folders
+        if not in_scope(folder) or folder.path == folder.path[:max_depth]
+    )
+    placed = with_all_folders(
+        replace(project, folders=folders, animations=_map_animations(project, place))
+    )
+
+    def put_into_own_folder(animation_id: str, animation: Animation) -> Animation:
+        path, parts = split(project.animations[animation_id])
+        own = replace(animation.location, path=(*path, *parts))
+        if not in_scope(own) or own not in placed.folders:
+            return animation
+        return replace(animation, name=own.name, location=own)
+
+    animations = {id: put_into_own_folder(id, anim) for id, anim in placed.animations.items()}
+    return _checked(replace(placed, animations=animations))
+
+
+# --- Теґи ---
+
+
+def add_tags(project: Project, tags: Iterable[str], group: str = "") -> Project:
+    """Додає нові теґи в кінець папки `group`; порожня назва – поза папками."""
+    for tag in tags:
+        new = _new_tag(project, tag)
+        project = _map_tag_groups(
+            project, lambda g, new=new: (*g.tags, new) if g.name == group else g.tags
+        )
+    return project
+
+
+def rename_tag(project: Project, old: str, new: str) -> Project:
+    """Перейменовує теґ; анімації, що його мали, матимуть і новий."""
+    new = _new_tag(project, new, instead_of=old)
+    tagged = [id for id, anim in project.animations.items() if old in project.tags_of(anim)]
+    project = _map_tag_groups(project, lambda g: [new if tag == old else tag for tag in g.tags])
+    return change_tags(_without_manual_tags(project, {old}), tagged, add=[new])
+
+
+def delete_tags(project: Project, tags: Collection[str]) -> Project:
+    project = _map_tag_groups(project, lambda g: [tag for tag in g.tags if tag not in tags])
+    return _without_manual_tags(project, tags)
+
+
+def change_tags(
+    project: Project,
+    animation_ids: Iterable[str],
+    add: Collection[str] = (),
+    remove: Collection[str] = (),
+) -> Project:
+    """Призначає і знімає теґи вручну. Теґ, що є в самій назві, зняти не можна."""
+    known = project.tags
+    project = add_tags(project, [tag for tag in add if tag not in known])
+    animations = dict(project.animations)
+    for animation_id in animation_ids:
+        animation = animations[animation_id]
+        animation = replace(animation, tags=animation.tags.difference(remove))
+        missing = frozenset(add).difference(project.tags_of(animation))
+        animations[animation_id] = replace(animation, tags=animation.tags | missing)
+    return replace(project, animations=animations)
+
+
+def _without_manual_tags(project: Project, tags: Collection[str]) -> Project:
+    animations = _map_animations(
+        project,
+        lambda a: a if a.tags.isdisjoint(tags) else replace(a, tags=a.tags.difference(tags)),
+    )
+    return replace(project, animations=animations)
+
+
+def _new_tag(project: Project, tag: str, instead_of: str | None = None) -> str:
+    tag = _required(tag)
+    taken = {known.casefold() for known in project.tags if known != instead_of}
+    if tag.casefold() in taken:
+        raise EditError(f"Теґ «{tag}» уже є.")
+    return tag
+
+
+# --- Папки й порядок теґів ---
+
+
+def add_tag_group(project: Project, name: str, tags: Collection[str] = ()) -> Project:
+    """Нова папка теґів, у яку одразу потрапляють `tags`."""
+    name = _new_tag_group(project, name)
+    *named, loose = project.tag_groups
+    project = replace(project, tag_groups=(*named, TagGroup(name), loose))
+    return move_tags(project, tags, name)
+
+
+def rename_tag_group(project: Project, old: str, new: str) -> Project:
+    new = _new_tag_group(project, new, instead_of=old)
+    groups = (replace(g, name=new) if g.name == old else g for g in project.tag_groups)
+    return replace(project, tag_groups=tuple(groups))
+
+
+def delete_tag_groups(project: Project, names: Collection[str]) -> Project:
+    """Видаляє папки; теґи з них лишаються поза папками."""
+    freed = [tag for g in project.tag_groups if g.name in names for tag in g.tags]
+    project = move_tags(project, freed, "")
+    return replace(project, tag_groups=tuple(g for g in project.tag_groups if g.name not in names))
+
+
+def move_tags(
+    project: Project, tags: Collection[str], group: str, index: int | None = None
+) -> Project:
+    """Ставить теґи в папку `group` перед тим, що зараз на позиції `index` (None – в кінець)."""
+    moved = [tag for tag in project.tags if tag in tags]
+
+    def rearrange(g: TagGroup) -> list[str]:
+        if g.name != group:
+            return _without(g.tags, moved)
+        position = len(g.tags) if index is None else index
+        return [*_without(g.tags[:position], moved), *moved, *_without(g.tags[position:], moved)]
+
+    return _map_tag_groups(project, rearrange)
+
+
+def move_tag_groups(project: Project, names: Collection[str], index: int) -> Project:
+    """Ставить папки теґів перед тією, що зараз на позиції `index`."""
+    *named, loose = project.tag_groups
+    moved = [g for g in named if g.name in names]
+    before, after = _without(named[:index], moved), _without(named[index:], moved)
+    return replace(project, tag_groups=(*before, *moved, *after, loose))
+
+
+def _map_tag_groups(project: Project, tags_of: Callable[[TagGroup], Iterable[str]]) -> Project:
+    groups = (replace(group, tags=tuple(tags_of(group))) for group in project.tag_groups)
+    return replace(project, tag_groups=tuple(groups))
+
+
+def _new_tag_group(project: Project, name: str, instead_of: str | None = None) -> str:
+    name = _required(name)
+    taken = {g.name.casefold() for g in project.tag_groups if g.name != instead_of}
+    if name.casefold() in taken:
+        raise EditError(f"Папка теґів «{name}» уже є.")
+    return name
+
+
+def _without(items: Iterable[Any], excluded: Collection[Any]) -> list[Any]:
+    return [item for item in items if item not in excluded]
+
+
+# --- Спільне для папок і назв ---
+
+
+def _relocate(project: Project, source: Location, target: Location) -> Project:
+    return replace(
+        project,
+        folders=frozenset(folder.moved(source, target) for folder in project.folders),
+        animations=_map_animations(
+            project, lambda a: replace(a, location=a.location.moved(source, target))
+        ),
+    )
+
+
+def _checked(project: Project) -> Project:
+    """Додає папки, яких бракує, і стежить, щоб повні назви не повторювалися."""
+    seen: dict[str, Animation] = {}
+    for animation in project.animations.values():
+        name = project.full_name(animation)
+        if name in seen:
+            raise EditError(
+                f"Анімація «{name}» уже існує (профіль «{seen[name].location.profile}»)."
+            )
+        seen[name] = animation
+    return with_all_folders(project)
+
+
+def with_all_folders(project: Project) -> Project:
+    used = (*project.folders, *{anim.location for anim in project.animations.values()})
+    folders = frozenset(folder for location in used for folder in location.with_parents())
+    return replace(project, folders=folders)
+
+
+def _required(name: str) -> str:
     name = name.strip()
     if not name:
         raise EditError("Назва не може бути порожньою.")
-    if name in project.animations:
-        raise EditError("Така анімація вже існує!")
     return name
 
 
@@ -74,30 +366,20 @@ def rename_profile(project: Project, old: str, new: str) -> Project:
     if new.strip() == old:
         return project
     new = _new_profile_name(project, new)
-    return replace(
-        project,
-        profiles=tuple(new if p == old else p for p in project.profiles),
-        animations=_map_animations(
-            project, lambda a: replace(a, profile=new) if a.profile == old else a
-        ),
-    )
+    project = replace(project, profiles=tuple(new if p == old else p for p in project.profiles))
+    return _relocate(project, Location(old), Location(new))
 
 
 def delete_profile(project: Project, name: str) -> Project:
-    """Видаляє профіль разом з усіма його анімаціями."""
+    """Видаляє профіль разом з усіма його папками й анімаціями."""
     if len(project.profiles) <= 1:
         raise EditError("Не можна видалити єдиний існуючий профіль!")
-    return replace(
-        project,
-        profiles=tuple(p for p in project.profiles if p != name),
-        animations={n: a for n, a in project.animations.items() if a.profile != name},
-    )
+    project = delete_items(project, Items(folders=(Location(name),)))
+    return replace(project, profiles=tuple(p for p in project.profiles if p != name))
 
 
 def _new_profile_name(project: Project, name: str) -> str:
-    name = name.strip()
-    if not name:
-        raise EditError("Назва не може бути порожньою.")
+    name = _required(name)
     if name in project.profiles:
         raise EditError("Такий профіль вже існує!")
     return name
@@ -107,7 +389,7 @@ def _new_profile_name(project: Project, name: str) -> str:
 
 
 def new_version(name: str, path: str) -> GameVersion:
-    return GameVersion(uuid.uuid4().hex[:8], name, path)
+    return GameVersion(new_id(), name, path)
 
 
 def add_version(project: Project, version: GameVersion) -> Project:
@@ -235,4 +517,4 @@ def _take_layer(objects: Objects, path: NodePath) -> tuple[Objects, Layer]:
 def _map_animations(
     project: Project, update: Callable[[Animation], Animation]
 ) -> dict[str, Animation]:
-    return {name: update(animation) for name, animation in project.animations.items()}
+    return {id: update(animation) for id, animation in project.animations.items()}

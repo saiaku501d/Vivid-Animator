@@ -54,10 +54,11 @@ def test_only_enabled_layers_of_enabled_objects_are_drawn():
         Layer("c", "c", overrides={"opacity": 9}),
     )
     animation = Animation(
+        name="a",
         objects=(
             SpriteObject("on", "*", layers=layers, settings=LayerSettings(offset_x=3)),
             SpriteObject("off", "*", layers=layers, enabled=False),
-        )
+        ),
     )
     assert timeline.visible_layers(animation) == (
         layer("a", offset_x=3),

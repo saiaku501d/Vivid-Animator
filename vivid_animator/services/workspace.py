@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -15,12 +15,13 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from ..core import edits
 from ..core.catalog import CatalogCache, SpriteCatalog
 from ..core.detection import detect_layers
-from ..core.edits import EditError, NodePath
+from ..core.edits import EditError, Items, NodePath
 from ..core.history import Entry, History, Snapshot
 from ..core.model import (
     Animation,
     Document,
     GameVersion,
+    Location,
     Project,
     Session,
     SortingRule,
@@ -60,7 +61,7 @@ class Workspace(QObject):
         self._runner = runner
         self._project = document.project
         self._session = document.session
-        self._animation_name: str | None = None
+        self._animation_id: str | None = None
         self._history = History()
         self._scans_in_progress: set[str] = set()
         self._scans_to_repeat: set[str] = set()
@@ -85,14 +86,14 @@ class Workspace(QObject):
         return self._session
 
     @property
-    def animation_name(self) -> str | None:
-        return self._animation_name
+    def animation_id(self) -> str | None:
+        return self._animation_id
 
     @property
     def animation(self) -> Animation | None:
-        if self._animation_name is None:
+        if self._animation_id is None:
             return None
-        return self._project.animations[self._animation_name]
+        return self._project.animations[self._animation_id]
 
     @property
     def version(self) -> GameVersion | None:
@@ -150,72 +151,151 @@ class Workspace(QObject):
 
     # --- Навігація (не є правками) ---
 
-    def select_animation(self, name: str | None) -> None:
-        if name == self._animation_name:
+    def select_animation(self, animation_id: str | None) -> None:
+        """Відкриває анімацію разом з її профілем."""
+        if animation_id == self._animation_id:
             return
-        self._animation_name = name
+        self._animation_id = animation_id
+        if self.animation:
+            self._session = replace(self._session, profile=self.animation.location.profile)
         if self.version:
             self._session = replace(self._session, version_id=self.version.id)
+        self._reveal_animation()
         self._notify()
 
     def select_profile(self, profile: str) -> None:
         if profile == self._session.profile:
             return
         self._session = replace(self._session, profile=profile)
-        self._animation_name = None
+        self._animation_id = None
         self._notify()
+
+    def set_folder_expanded(self, folder: Location, expanded: bool) -> None:
+        folders = self._session.expanded
+        folders = folders | {folder} if expanded else folders - {folder}
+        if folders != self._session.expanded:
+            self._session = replace(self._session, expanded=folders)
+            self._notify()
 
     # --- Анімації ---
 
-    def add_animation(self, name: str) -> None:
+    def add_animation(self, name: str, folder: Location | None = None) -> None:
+        """`folder` None – корінь поточного профілю."""
         version = self.version
         animation = Animation(
-            profile=self._session.profile, version_id=version.id if version else None
+            name=name,
+            location=folder or Location(self._session.profile),
+            version_id=version.id if version else None,
         )
-        self._commit(
-            "Нова анімація",
-            edits.add_animation(self._project, name, animation),
-            select=name.strip(),
-        )
+        self._add_animation("Нова анімація", animation)
 
-    def duplicate_animation(self, new_name: str) -> None:
-        self._commit(
-            "Дублювання анімації",
-            edits.add_animation(self._project, new_name, self._require_animation()),
-            select=new_name.strip(),
-        )
+    def duplicate_animation(self, name: str) -> None:
+        """Копія з'являється в тій самій папці."""
+        self._add_animation("Дублювання анімації", replace(self._require_animation(), name=name))
 
-    def rename_animation(self, new_name: str) -> None:
+    def _add_animation(self, label: str, animation: Animation) -> None:
+        animation_id = edits.new_id()
+        project = edits.add_animation(self._project, animation_id, animation)
+        session = replace(self._session, profile=animation.location.profile)
+        self._commit(label, project, select=animation_id, session=session)
+
+    def rename_animation(self, name: str) -> None:
         self._require_animation()
         self._commit(
             "Перейменування анімації",
-            edits.rename_animation(self._project, self._animation_name, new_name),
-            select=new_name.strip(),
+            edits.rename_animation(self._project, self._animation_id, name),
         )
-
-    def delete_animation(self) -> None:
-        self._require_animation()
-        self._commit(
-            "Видалення анімації", edits.delete_animation(self._project, self._animation_name)
-        )
-
-    def move_animation(self, profile: str) -> None:
-        self._require_animation()
-        name = self._animation_name
-        project = edits.update_animation(self._project, name, profile=profile)
-        self._commit("Перенесення анімації", project)
-        self.message.emit(f"✅ Анімацію '{name}' переміщено до профілю '{profile}'.")
 
     def update_animation(self, **changes: Any) -> None:
         """Змінює поля анімації, напр. `update_animation(duration_ms=80)`."""
         self._require_animation()
-        name = self._animation_name
         is_counter = changes.keys() <= _COUNTER_FIELDS
         self._commit(
             ", ".join(_ANIMATION_FIELD_LABELS[field] for field in changes),
-            edits.update_animation(self._project, name, **changes),
-            merge_key=(name, *changes) if is_counter else None,
+            edits.update_animation(self._project, self._animation_id, **changes),
+            merge_key=(self._animation_id, *changes) if is_counter else None,
         )
+
+    # --- Папки ---
+
+    def add_folder(self, folder: Location) -> None:
+        self._commit(
+            "Нова папка",
+            edits.add_folder(self._project, folder),
+            session=self._with_expanded(folder.parent),
+        )
+
+    def rename_folder(self, folder: Location, name: str) -> None:
+        self._commit(
+            "Перейменування папки",
+            edits.rename_folder(self._project, folder, name),
+            session=self._with_moved_folders({folder: folder.parent.child(name.strip())}),
+        )
+
+    def move_items(self, items: Items, target: Location) -> None:
+        """Переносить анімації та папки в іншу папку, зокрема іншого профілю."""
+        items = items.outermost(self._project)
+        project = edits.move_items(self._project, items, target)
+        if project == self._project:
+            return
+        moved = {folder: target.child(folder.name) for folder in items.folders}
+        self._commit("Перенесення", project, session=self._with_moved_folders(moved))
+        self.message.emit(f"✅ Перенесено до {' / '.join((target.profile, *target.path))}")
+
+    def delete_items(self, items: Items) -> None:
+        label = "Видалення папок" if items.folders else "Видалення анімацій"
+        self._commit(label, edits.delete_items(self._project, items))
+
+    def distribute_by_name(
+        self, separator: str, profile: str | None = None, max_depth: int | None = None
+    ) -> None:
+        """Розкладає анімації в папки за назвами (див. `edits.distribute_by_name`)."""
+        project = edits.distribute_by_name(self._project, separator, profile, max_depth)
+        top_level = {f for f in project.folders - self._project.folders if len(f.path) == 1}
+        self._commit("Розкладання за назвою", project, session=self._with_expanded(*top_level))
+
+    def _with_expanded(self, *folders: Location) -> Session:
+        return replace(self._session, expanded=self._session.expanded.union(folders))
+
+    def _with_moved_folders(self, moved: dict[Location, Location]) -> Session:
+        """Перенесені папки лишаються розгорнутими чи згорнутими, як були."""
+        expanded = self._session.expanded
+        for source, target in moved.items():
+            expanded = frozenset(folder.moved(source, target) for folder in expanded)
+        return replace(self._session, expanded=expanded)
+
+    # --- Теґи ---
+
+    def add_tags(self, tags: Sequence[str], group: str = "") -> None:
+        label = "Новий теґ" if len(tags) == 1 else "Нові теґи"
+        self._commit(label, edits.add_tags(self._project, tags, group))
+
+    def rename_tag(self, old: str, new: str) -> None:
+        self._commit("Перейменування теґу", edits.rename_tag(self._project, old, new))
+
+    def delete_tags(self, tags: Sequence[str], groups: Sequence[str] = ()) -> None:
+        """Видаляє теґи й папки; невибрані теґи з цих папок лишаються."""
+        project = edits.delete_tag_groups(edits.delete_tags(self._project, tags), groups)
+        self._commit("Видалення теґів" if tags else "Видалення папки теґів", project)
+
+    def add_tag_group(self, name: str, tags: Sequence[str] = ()) -> None:
+        self._commit("Нова папка теґів", edits.add_tag_group(self._project, name, tags))
+
+    def rename_tag_group(self, old: str, new: str) -> None:
+        project = edits.rename_tag_group(self._project, old, new)
+        self._commit("Перейменування папки теґів", project)
+
+    def move_tags(self, tags: Sequence[str], group: str, index: int) -> None:
+        self._commit("Порядок теґів", edits.move_tags(self._project, tags, group, index))
+
+    def move_tag_groups(self, names: Sequence[str], index: int) -> None:
+        self._commit("Порядок теґів", edits.move_tag_groups(self._project, names, index))
+
+    def change_tags(
+        self, animation_ids: Sequence[str], add: Sequence[str], remove: Sequence[str]
+    ) -> None:
+        project = edits.change_tags(self._project, animation_ids, add, remove)
+        self._commit("Теґи анімацій", project)
 
     # --- Профілі ---
 
@@ -230,7 +310,12 @@ class Workspace(QObject):
         self._commit(
             "Перейменування профілю",
             edits.rename_profile(self._project, self._session.profile, new_name),
-            session=replace(self._session, profile=new_name.strip()),
+            session=replace(
+                self._with_moved_folders(
+                    {Location(self._session.profile): Location(new_name.strip())}
+                ),
+                profile=new_name.strip(),
+            ),
         )
 
     def delete_profile(self) -> None:
@@ -243,13 +328,13 @@ class Workspace(QObject):
     def select_version(self, version_id: str) -> None:
         """Перемикає версію: у вибраної анімації – це правка, інакше лише навігація."""
         session = replace(self._session, version_id=version_id)
-        if self._animation_name is None:
+        if self._animation_id is None:
             self._session = session
             self._notify()
         else:
             self._commit(
                 "Версія анімації",
-                edits.update_animation(self._project, self._animation_name, version_id=version_id),
+                edits.update_animation(self._project, self._animation_id, version_id=version_id),
                 session=session,
             )
 
@@ -257,8 +342,8 @@ class Workspace(QObject):
         """Додає версію й одразу перемикає на неї вибрану анімацію."""
         version = edits.new_version(name, path)
         project = edits.add_version(self._project, version)
-        if self._animation_name is not None:
-            project = edits.update_animation(project, self._animation_name, version_id=version.id)
+        if self._animation_id is not None:
+            project = edits.update_animation(project, self._animation_id, version_id=version.id)
         self._commit(
             "Нова версія гри", project, session=replace(self._session, version_id=version.id)
         )
@@ -329,7 +414,7 @@ class Workspace(QObject):
         edit: Callable[[tuple[SpriteObject, ...]], tuple[SpriteObject, ...]],
     ) -> None:
         objects = edit(self._require_animation().objects)
-        project = edits.update_animation(self._project, self._animation_name, objects=objects)
+        project = edits.update_animation(self._project, self._animation_id, objects=objects)
         self._commit(label, project)
 
     # --- Файли гри ---
@@ -350,7 +435,7 @@ class Workspace(QObject):
         if self.version is None:
             self.message.emit("⚠️ Спочатку оберіть версію гри.")
             return
-        self._detect_after_scan = (self.version.path, self._animation_name)
+        self._detect_after_scan = (self.version.path, self._animation_id)
         self.rescan()
 
     def _scan(self, version: GameVersion) -> None:
@@ -381,7 +466,7 @@ class Workspace(QObject):
         self._report_conflicts(catalog)
 
         pending, self._detect_after_scan = self._detect_after_scan, None
-        if pending == (path, self._animation_name) and catalog.exists:
+        if pending == (path, self._animation_id) and catalog.exists:
             self._apply_detection(catalog)
         self._notify()
 
@@ -417,7 +502,7 @@ class Workspace(QObject):
         if result.frames_count:
             changes["frames_count"] = result.frames_count
         self._commit(
-            "Пошук шарів", edits.update_animation(self._project, self._animation_name, **changes)
+            "Пошук шарів", edits.update_animation(self._project, self._animation_id, **changes)
         )
         self.message.emit(
             f"✅ Шари знайдено та відсортовано! Кадрів у системі: {result.frames_count or 0}."
@@ -445,24 +530,39 @@ class Workspace(QObject):
         до виклику, інакше скасування поверне не туди, де була правка.
         """
         before = self._snapshot()
+        location = self.animation.location if self.animation else None
         self._project = project
         if select is not None:
-            self._animation_name = select
+            self._animation_id = select
         if session is not None:
             self._session = session
         self._fix_session()
+        if self.animation and self.animation.location != location:
+            self._reveal_animation()
         self._history.record(Entry(label, before, self._snapshot()), merge_key=merge_key)
         self._notify()
 
     def _snapshot(self) -> Snapshot:
-        return Snapshot(self._project, self._session, self._animation_name)
+        return Snapshot(self._project, self._session, self._animation_id)
 
     def _restore(self, snapshot: Snapshot) -> None:
+        # Згорнутість папок – не правка: лишається поточною. Зі знімка береться
+        # лише стан тих папок, яких зараз немає і які от-от повернуться.
+        returning = snapshot.session.expanded - self._project.locations
         self._project = snapshot.project
-        self._session = snapshot.session
-        self._animation_name = snapshot.animation_name
+        self._session = replace(snapshot.session, expanded=self._session.expanded | returning)
+        self._animation_id = snapshot.animation_id
         self._fix_session()
+        self._reveal_animation()
         self._notify()
+
+    def _reveal_animation(self) -> None:
+        """Розгортає папки, у яких лежить вибрана анімація."""
+        if self.animation:
+            location = self.animation.location
+            self._session = self._with_expanded(
+                Location(location.profile), *location.with_parents()
+            )
 
     def _fix_session(self) -> None:
         """Прибирає посилання на те, чого в проєкті вже немає."""
@@ -472,11 +572,11 @@ class Workspace(QObject):
         if project.version(session.version_id) is None:
             first = project.versions[0].id if project.versions else None
             session = replace(session, version_id=first)
-        self._session = session
+        self._session = replace(session, expanded=session.expanded & project.locations)
 
-        animation = project.animations.get(self._animation_name)
-        if animation is None or animation.profile != session.profile:
-            self._animation_name = None
+        animation = project.animations.get(self._animation_id)
+        if animation is None or animation.location.profile != session.profile:
+            self._animation_id = None
 
     def _notify(self) -> None:
         if self.version and self.catalog is None:

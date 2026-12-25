@@ -9,7 +9,7 @@ from vivid_animator.core.rendering import ImageCache
 
 def export(game, tmp_path, *, still=False, keys=("x",), **settings):
     layers = tuple(Layer(key, key) for key in keys)
-    animation = Animation(objects=(SpriteObject("o", "*", layers=layers),), **settings)
+    animation = Animation(name="a", objects=(SpriteObject("o", "*", layers=layers),), **settings)
     return export_animation(
         animation, tmp_path / "v1.5", SpriteCatalog.scan(game.root), ImageCache(), still=still
     )

@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 5
 
 
 class UnsupportedSchemaError(Exception):
@@ -129,4 +129,52 @@ def _from_1_to_2(old: Raw) -> Raw:
     }
 
 
-_MIGRATIONS = {1: _from_1_to_2}
+def _from_2_to_3(old: Raw) -> Raw:
+    """Анімації отримують сталі id, а профіль стає частиною розташування в папках."""
+
+    def convert(name: str, animation: Raw) -> Raw:
+        rest = {key: value for key, value in animation.items() if key != "profile"}
+        return {"name": name, "location": {"profile": animation["profile"], "path": []}, **rest}
+
+    return {
+        **old,
+        "schema_version": 3,
+        "folders": [],
+        "name_separator": ".",
+        "animations": {
+            f"a{number}": convert(name, animation)
+            for number, (name, animation) in enumerate(old["animations"].items(), 1)
+        },
+        "session": {**old["session"], "expanded": []},
+    }
+
+
+def _from_3_to_4(old: Raw) -> Raw:
+    """З'являються теґи."""
+    return {
+        **old,
+        "schema_version": 4,
+        "tags": [],
+        "animations": {id: {**anim, "tags": []} for id, anim in old["animations"].items()},
+    }
+
+
+def _from_4_to_5(old: Raw) -> Raw:
+    """Теґи отримують папки й порядок. Спочатку він той, що й був у списку: за абеткою."""
+    alphabet = "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+
+    def order(tag: str) -> list[int]:
+        return [
+            ord("а") + alphabet.index(char) if char in alphabet else ord(char)
+            for char in tag.lower()
+        ]
+
+    rest = {key: value for key, value in old.items() if key != "tags"}
+    return {
+        **rest,
+        "schema_version": 5,
+        "tag_groups": [{"name": "", "tags": sorted(old["tags"], key=order)}],
+    }
+
+
+_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3, 3: _from_3_to_4, 4: _from_4_to_5}

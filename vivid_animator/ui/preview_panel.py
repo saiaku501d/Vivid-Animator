@@ -73,13 +73,13 @@ class PreviewPanel(QWidget):
             self._clear("Індексація файлів…" if workspace.is_scanning else "Немає файлів гри")
             return
 
-        if workspace.animation_name != self._shown_animation:
+        if workspace.animation_id != self._shown_animation:
             self._clear("Малюю…")
-            self._shown_animation = workspace.animation_name
+            self._shown_animation = workspace.animation_id
         self._playback.setInterval(animation.duration_ms)
         self._preview.request(
             PreviewRequest(
-                animation_name=workspace.animation_name,
+                animation_id=workspace.animation_id,
                 layers=visible_layers(animation),
                 frames=(animation.target_frame,)
                 if animation.single_frame

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Any
 
+from PyQt6.QtCore import QCollator, QLocale, Qt
 from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -37,6 +39,14 @@ def make_button(
             "QPushButton:disabled { background-color: #9E9E9E; color: #E0E0E0; }"
         )
     return button
+
+
+def name_order() -> Callable[[str], Any]:
+    """Ключ сортування за українською абеткою і числами за величиною ("2" перед "10")."""
+    collator = QCollator(QLocale(QLocale.Language.Ukrainian))
+    collator.setNumericMode(True)
+    collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+    return collator.sortKey
 
 
 def dialog_buttons(dialog: QDialog) -> QDialogButtonBox:
