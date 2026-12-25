@@ -11,9 +11,10 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
 
 from ..core.catalog import SpriteCatalog
-from ..core.model import Alignment
+from ..core.model import Alignment, Trimming
 from ..core.rendering import Cancelled, ImageCache, render_frames
 from ..core.timeline import RenderLayer
+from ..core.trimming import trim
 from .background import BackgroundRunner
 
 _DEBOUNCE_MS = 30
@@ -28,6 +29,7 @@ class PreviewRequest:
     frames: Sequence[int]
     catalog: SpriteCatalog
     alignment: Alignment
+    trimming: Trimming
     highlight_key: str | None = None
 
 
@@ -77,7 +79,9 @@ class PreviewService(QObject):
                 is_cancelled=cancel.is_set,
                 on_warning=warnings.append,
             )
-            return [_to_qimage(image) if image else None for image in images]
+            return [
+                _to_qimage(image) if image else None for image in trim(images, request.trimming)
+            ]
 
         def done(images: list[QImage | None]) -> None:
             if not cancel.is_set():

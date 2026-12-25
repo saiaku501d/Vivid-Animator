@@ -86,6 +86,7 @@ class PreviewPanel(QWidget):
                 else range(animation.frames_count),
                 catalog=catalog,
                 alignment=workspace.version.alignment,
+                trimming=workspace.session.trimming,
                 highlight_key=self._selected_key if self._highlight.isChecked() else None,
             )
         )
@@ -125,7 +126,11 @@ class PreviewPanel(QWidget):
         number = self._frame_numbers[self._index]
         animation = self._workspace.animation
         paused = " (Пауза)" if animation.single_frame else ""
-        self._counter.setText(f"Кадр: {number} / {animation.frames_count - 1}{paused}")
+        size = next(pixmap.size() for pixmap in self._frames if pixmap)
+        self._counter.setText(
+            f"Кадр: {number} / {animation.frames_count - 1}{paused}"
+            f"   {size.width()}×{size.height()}"
+        )
 
         pixmap = self._frames[self._index]
         if pixmap:

@@ -3,11 +3,19 @@
 import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QCheckBox, QLineEdit, QMessageBox, QPushButton
+from PyQt6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QFileDialog,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+)
 
 from vivid_animator import bootstrap
 from vivid_animator.core.edits import Items, NodePath
@@ -20,6 +28,7 @@ from vivid_animator.core.model import (
     SortingRule,
     SpriteObject,
     TagGroup,
+    Trimming,
 )
 from vivid_animator.core.rendering import ImageCache
 from vivid_animator.services.background import BackgroundRunner
@@ -35,10 +44,12 @@ from vivid_animator.ui.dialogs import tags
 from vivid_animator.ui.dialogs.assign_tags import AssignTagsDialog
 from vivid_animator.ui.dialogs.distribute import DistributeDialog
 from vivid_animator.ui.dialogs.move import MoveDialog
+from vivid_animator.ui.dialogs.save_animation import with_extension
 from vivid_animator.ui.dialogs.tags import TagsDialog
 from vivid_animator.ui.dialogs.version_rules import VersionRulesDialog
 from vivid_animator.ui.drop_tree import Where
 from vivid_animator.ui.edit_menu import EditMenu
+from vivid_animator.ui.export_bar import ExportBar
 from vivid_animator.ui.layer_tree import LayerTree, plan_drop
 from vivid_animator.ui.main_window import MainWindow
 from vivid_animator.ui.preview_panel import PreviewPanel
@@ -324,6 +335,121 @@ def test_save_failure_is_reported_and_retried(app, monkeypatch):
         assert not app.workspace.save()
     assert app.workspace.save()
     assert [a.name for a in app.repository.load().project.animations.values()] == ["x"]
+
+
+# --- Вид і місце експорту ---
+
+
+@pytest.fixture
+def save_dialog(monkeypatch):
+    """Відповідає на вікно збереження й записує, що воно пропонувало."""
+
+    class SaveDialog:
+        path, chosen_filter = "", None
+
+        def __call__(self, parent, title, suggested, filters, initial_filter):
+            self.suggested, self.initial_filter = Path(suggested), initial_filter
+            return str(self.path), self.chosen_filter or initial_filter
+
+    dialog = SaveDialog()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", dialog)
+    return dialog
+
+
+def exported(app):
+    wait_until(lambda: not app.exporter.is_running)
+    folder = app.data_dir / "export"
+    return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+
+
+def test_export_to_a_chosen_place_happens_once(app, save_dialog, tmp_path):
+    desktop = tmp_path / "Робочий стіл"
+    desktop.mkdir()
+    app.add_ready_animation("Анім.Дія")
+    app.workspace.update_animation(export_format="gif")
+    project = app.workspace.project
+
+    save_dialog.path = desktop / "моя.gif"
+    app.click("Зберегти як")
+    assert exported(app) == []
+    assert [path.name for path in desktop.iterdir()] == ["моя.gif"]
+    assert save_dialog.suggested.name == "Анім.Дія.gif"
+    assert save_dialog.initial_filter == "GIF (*.gif)"
+
+    save_dialog.path = desktop / "для чату"  # без розширення, з іншим типом файлу
+    save_dialog.chosen_filter = "WEBP (*.webp)"
+    app.click("Зберегти як")
+    assert exported(app) == []
+    assert (desktop / "для чату.webp").exists()
+    assert save_dialog.suggested == desktop / "Анім.Дія.gif"  # відкрилася та сама папка
+
+    save_dialog.path = ""  # скасовано
+    app.click("Зберегти як")
+    assert not app.exporter.is_running
+
+    app.click("Зібрати ПОТОЧНУ")
+    assert exported(app) == ["Анім.Дія.gif"]
+    assert app.workspace.project == project
+
+
+def test_replacing_a_file_the_save_dialog_did_not_ask_about(app, save_dialog, monkeypatch):
+    app.add_ready_animation()
+    existing = app.data_dir / "x.webp"
+    existing.write_text("важливе")
+    save_dialog.path = app.data_dir / "x"
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    app.click("Зберегти як")
+    assert not app.exporter.is_running and existing.read_text() == "важливе"
+
+
+def test_impossible_place_is_reported(app, save_dialog):
+    app.add_ready_animation()
+    save_dialog.path = app.data_dir / "немає" / "x.webp"
+    app.click("Зберегти як")
+    wait_until(lambda: any("Помилка збереження hero" in message for message in app.messages))
+
+
+@pytest.mark.parametrize(
+    ("name", "picked", "expected"),
+    [
+        ("a.webp", "webp", "a.webp"),
+        ("a.webp", "gif", "a.gif"),  # вибрали інший тип, а назва лишилася старою
+        ("a.gif", "webp", "a.gif"),  # вписали розширення вручну
+        ("a.GIF", "webp", "a.GIF"),
+        ("Анім.Дія", "gif", "Анім.Дія.gif"),
+        ("v1.5", "webp", "v1.5.webp"),
+    ],
+)
+def test_file_type_in_the_save_dialog(name, picked, expected):
+    assert with_extension(Path(name), "webp", picked) == Path(expected)
+
+
+def test_minimal_size_is_shown_exported_and_remembered(app, game):
+    game("hero_canvas", 4, size=(60, 100), color=(0, 0, 0, 0))
+    app.add_ready_animation()
+    wait_until(lambda: any(app.preview._frames))
+
+    def shown():
+        return {(f.width(), f.height()) for f in app.preview._frames if f}
+
+    assert shown() == {(60, 100)}
+    assert "60×100" in app.preview._counter.text()
+    app.click("Зібрати ПОТОЧНУ")
+    assert exported(app) == ["hero.webp"]
+
+    box = app.window.findChild(ExportBar).findChild(QCheckBox)
+    box.click()
+    wait_until(lambda: shown() == {(8, 8)})
+    assert "8×8" in app.preview._counter.text()
+    app.click("Зібрати ПОТОЧНУ")
+    assert exported(app) == ["hero.webp", "hero_min.webp"]
+    app.click("Зібрати всі")
+    assert exported(app) == ["hero.webp", "hero_min.webp"]
+
+    app.workspace.undo()  # скасовує правку, а не вид експорту
+    assert box.isChecked()
+    assert app.workspace.save()
+    assert app.repository.load().session.trimming == Trimming(True)
 
 
 # --- Правила версії гри ---

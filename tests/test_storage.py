@@ -18,6 +18,7 @@ from vivid_animator.core.model import (
     Session,
     SpriteObject,
     TagGroup,
+    Trimming,
 )
 from vivid_animator.storage.migrations import SCHEMA_VERSION
 from vivid_animator.storage.repository import LoadError, ProjectRepository
@@ -64,7 +65,7 @@ DOCUMENT = Document(
         tag_groups=(TagGroup("Люди", ("Герой", "Аой")), TagGroup("", ("Ніде не вжитий",))),
         naming_rules={"_J": "куртка"},
     ),
-    Session("Інший", "v1", frozenset({Location("Інший", ("А",))})),
+    Session("Інший", "v1", frozenset({Location("Інший", ("А",))}), Trimming(True, 2.0)),
 )
 
 OLD_SETTINGS = {
@@ -310,3 +311,11 @@ def test_fifth_format_is_upgraded(repository):
     del raw["versions"][0]["naming"], raw["versions"][0]["alignment"]
     write(repository, {**raw, "schema_version": 5})
     assert repository.load().project.versions == (GameVersion("v1", "Гра", "/g"),)
+
+
+def test_sixth_format_is_upgraded(repository):
+    """Формат, що був до експорту мінімального розміру."""
+    raw = encode(Document())
+    del raw["session"]["trimming"]
+    write(repository, {**raw, "schema_version": 6})
+    assert repository.load() == Document()

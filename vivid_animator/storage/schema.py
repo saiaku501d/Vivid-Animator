@@ -23,6 +23,7 @@ from ..core.model import (
     SortingRule,
     SpriteObject,
     TagGroup,
+    Trimming,
 )
 from .migrations import SCHEMA_VERSION
 
@@ -78,7 +79,10 @@ def decode(raw: Raw) -> Document:
     return Document(
         project=with_all_folders(project),
         session=Session(
-            profile, version_id, frozenset(_location(folder) for folder in session["expanded"])
+            profile,
+            version_id,
+            frozenset(_location(folder) for folder in session["expanded"]),
+            Trimming(**session["trimming"]),
         ),
     )
 

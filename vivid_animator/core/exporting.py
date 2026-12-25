@@ -13,9 +13,10 @@ from typing import Protocol
 from PIL import Image
 
 from .catalog import SpriteCatalog
-from .model import Alignment, Animation
+from .model import FULL_SIZE, Alignment, Animation, Trimming
 from .rendering import ImageCache, render_frames
 from .timeline import visible_layers
+from .trimming import trim
 
 
 class ExportError(Exception):
@@ -78,25 +79,37 @@ EXPORTERS: dict[str, Exporter] = {
 }
 
 
+def export_file_name(base: str, animation: Animation, *, still: bool, trimming: Trimming) -> str:
+    """Ім'я файлу у звичайному місці. Різні види експорту не перезаписують один одного."""
+    exporter = EXPORTERS.get(animation.export_format)
+    if exporter is None:
+        raise ExportError(f"невідомий формат «{animation.export_format}»")
+    frame = f"_frame{animation.target_frame}" if still else ""
+    size = "_min" if trimming.enabled else ""
+    return f"{base}{frame}{size}.{exporter.extension}"
+
+
 def export_animation(
     animation: Animation,
-    target: Path,
+    path: Path,
     catalog: SpriteCatalog,
     cache: ImageCache,
     *,
     still: bool,
     alignment: Alignment = Alignment.BOTTOM,
+    trimming: Trimming = FULL_SIZE,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
-) -> Path:
-    """Експортує анімацію (або її вибраний кадр, якщо `still`) і повертає шлях до файлу.
+) -> None:
+    """Експортує анімацію (або її вибраний кадр, якщо `still`) у файл `path`.
 
-    `target` – шлях без розширення. Кадри без жодного видимого шару лишаються
+    Формат визначає розширення. Кадри без жодного видимого шару лишаються
     в анімації прозорими, щоб тривалість і нумерація збігалися з прев'ю.
     """
-    exporter = EXPORTERS.get(animation.export_format)
+    extension = path.suffix[1:].lower()
+    exporter = next((e for e in EXPORTERS.values() if e.extension == extension), None)
     if exporter is None:
-        raise ExportError(f"невідомий формат «{animation.export_format}»")
+        raise ExportError(f"невідомий тип файлу «{path.suffix}»")
 
     frames = [animation.target_frame] if still else range(animation.frames_count)
     images = render_frames(
@@ -108,24 +121,22 @@ def export_animation(
         is_cancelled=is_cancelled,
         on_warning=on_warning,
     )
+    images = trim(images, trimming)
     drawn = [image for image in images if image is not None]
     if not drawn:
         if still:
             raise ExportError(f"кадр {animation.target_frame} порожній")
         raise ExportError("немає кадрів")
 
-    suffix = f"_frame{animation.target_frame}" if still else ""
-    path = target.with_name(f"{target.name}{suffix}.{exporter.extension}")
     if still:
         exporter.save_still(drawn[0], path)
-        return path
+        return
 
     if len(drawn) < len(images):
         on_warning(f"ℹ️ Порожніх кадрів: {len(images) - len(drawn)} з {len(images)}.")
     size = drawn[0].size
     filled = [image or Image.new("RGBA", size, (0, 0, 0, 0)) for image in images]
     exporter.save_animation(filled, path, animation.duration_ms)
-    return path
 
 
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')

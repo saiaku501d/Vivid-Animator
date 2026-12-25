@@ -357,12 +357,21 @@ class AnimationsPanel(QWidget):
     def _start_export_all(self) -> None:
         project = self._workspace.project
         everything = project.animations_in(Location(self._workspace.session.profile))
-        self._exporter.start(project, everything, allow_still=False)
+        self._start_export(everything)
 
     def _export_selected(self) -> None:
         project = self._workspace.project
         selected = self._tree.selected_animations(project)
-        self._exporter.start(project, selected, allow_still=False)
+        self._start_export(selected)
+
+    def _start_export(self, animation_ids: list[str]) -> None:
+        workspace = self._workspace
+        self._exporter.start(
+            workspace.project,
+            animation_ids,
+            allow_still=False,
+            trimming=workspace.session.trimming,
+        )
 
 
 def _where(folder: Location, prompt: str) -> str:

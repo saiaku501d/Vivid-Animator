@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 class UnsupportedSchemaError(Exception):
@@ -198,10 +198,17 @@ def _from_5_to_6(old: Raw) -> Raw:
     }
 
 
+def _from_6_to_7(old: Raw) -> Raw:
+    """З'являється експорт мінімального розміру."""
+    trimming = {"enabled": False, "square_ratio": 1.5}
+    return {**old, "schema_version": 7, "session": {**old["session"], "trimming": trimming}}
+
+
 _MIGRATIONS = {
     1: _from_1_to_2,
     2: _from_2_to_3,
     3: _from_3_to_4,
     4: _from_4_to_5,
     5: _from_5_to_6,
+    6: _from_6_to_7,
 }

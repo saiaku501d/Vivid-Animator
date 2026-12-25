@@ -9,8 +9,8 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from ..core.catalog import CatalogCache
-from ..core.exporting import ExportError, export_animation, safe_file_names
-from ..core.model import Project
+from ..core.exporting import ExportError, export_animation, export_file_name, safe_file_names
+from ..core.model import FULL_SIZE, Project, Trimming
 from ..core.rendering import Cancelled, ImageCache
 from .background import BackgroundRunner
 
@@ -38,11 +38,20 @@ class ExportService(QObject):
         self._cancel = threading.Event()
         self.is_running = False
 
-    def start(self, project: Project, animation_ids: Sequence[str], *, allow_still: bool) -> None:
+    def start(
+        self,
+        project: Project,
+        animation_ids: Sequence[str],
+        *,
+        allow_still: bool,
+        trimming: Trimming = FULL_SIZE,
+        target: Path | None = None,
+    ) -> None:
         """Експортує анімації проєкту з указаними id.
 
         `allow_still` – чи зважати на «Режим одного кадру». Масовий експорт
         завжди зберігає анімації повністю.
+        `target` – файл для єдиної анімації замість звичайного місця.
         """
         if self.is_running or not animation_ids:
             return
@@ -50,7 +59,9 @@ class ExportService(QObject):
         self._set_running(True)
         self.progress.emit(0, len(animation_ids))
         self._runner.submit(
-            lambda: self._export_all(project, tuple(animation_ids), allow_still, self._cancel),
+            lambda: self._export_all(
+                project, tuple(animation_ids), allow_still, trimming, target, self._cancel
+            ),
             on_done=self._on_done,
             on_error=self._on_error,
         )
@@ -63,10 +74,13 @@ class ExportService(QObject):
         project: Project,
         animation_ids: Sequence[str],
         allow_still: bool,
+        trimming: Trimming,
+        target: Path | None,
         cancel: threading.Event,
     ) -> tuple[int, int]:
         """Працює у фоновому потоці. Повертає (збережено, пропущено)."""
-        self._output_dir.mkdir(parents=True, exist_ok=True)
+        if target is None:
+            self._output_dir.mkdir(parents=True, exist_ok=True)
         animations = {
             project.full_name(project.animations[id]): project.animations[id]
             for id in animation_ids
@@ -78,13 +92,18 @@ class ExportService(QObject):
                 version = project.version(animation.version_id)
                 if version is None:
                     raise ExportError("не вибрано версію гри")
-                path = export_animation(
+                still = allow_still and animation.single_frame
+                path = target or self._output_dir / export_file_name(
+                    file_name, animation, still=still, trimming=trimming
+                )
+                export_animation(
                     animation,
-                    self._output_dir / file_name,
+                    path,
                     self._catalogs.get_or_scan(version.path, version.naming),
                     self._cache,
-                    still=allow_still and animation.single_frame,
+                    still=still,
                     alignment=version.alignment,
+                    trimming=trimming,
                     is_cancelled=cancel.is_set,
                     on_warning=lambda text, name=name: self.message.emit(f"{text} [{name}]"),
                 )

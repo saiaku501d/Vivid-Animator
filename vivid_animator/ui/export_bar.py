@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
+from pathlib import Path
 
+from PyQt6.QtCore import QSignalBlocker, QStandardPaths
+from PyQt6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
+
+from ..core.exporting import export_file_name, safe_file_names
+from ..core.model import FULL_SIZE, Trimming
 from ..services.export import ExportService
 from ..services.workspace import Workspace
+from .dialogs.save_animation import ask_save_path
 from .helpers import make_button
+
+_SQUARE_RATIOS = {
+    1.0: "не робити квадратним",
+    1.25: "квадрат, якщо різниця до 1,25×",
+    1.5: "квадрат, якщо різниця до 1,5×",
+    2.0: "квадрат, якщо різниця до 2×",
+    3.0: "квадрат, якщо різниця до 3×",
+}
 
 
 class ExportBar(QWidget):
@@ -14,8 +28,41 @@ class ExportBar(QWidget):
         super().__init__()
         self._workspace = workspace
         self._exporter = exporter
+        # Де востаннє зберігали в обране місце; звичайна папка експорту від цього не міняється.
+        self._last_folder = Path(
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
+        )
+
+        self._trim = QCheckBox("✂️ Мінімальний розмір")
+        self._trim.setToolTip(
+            "Обрізати порожні краї. Діє на будь-який експорт і на перегляд.\n"
+            "У звичайній папці такі файли мають у назві «_min» і не замінюють повнорозмірних."
+        )
+        self._square = QComboBox()
+        self._square.setToolTip(
+            "Доповнювати до квадрата, якщо довша сторона більша за коротшу\n"
+            "щонайбільше в стільки разів. Решту картинок буде лише обрізано."
+        )
+        for ratio, text in _SQUARE_RATIOS.items():
+            self._square.addItem(text, ratio)
+        self._trim.toggled.connect(self._on_trimming_changed)
+        self._square.currentIndexChanged.connect(self._on_trimming_changed)
+        size = QHBoxLayout()
+        size.addWidget(self._trim)
+        size.addWidget(self._square, 1)
 
         self._export = make_button("🚀 Зібрати ПОТОЧНУ", self._start, color="#4CAF50", padding=10)
+        self._export_to = make_button(
+            "💾 Зберегти як…",
+            self._start_elsewhere,
+            tooltip="Один раз зберегти поточну анімацію в обране місце",
+            color="#4CAF50",
+            padding=10,
+        )
+        buttons = QHBoxLayout()
+        buttons.addWidget(self._export, 1)
+        buttons.addWidget(self._export_to)
+
         self._progress = QProgressBar()
         self._progress.setFormat("%v / %m")
         self._running = QWidget()
@@ -27,7 +74,8 @@ class ExportBar(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._export)
+        layout.addLayout(size)
+        layout.addLayout(buttons)
         layout.addWidget(self._running)
 
         workspace.changed.connect(self.refresh)
@@ -36,14 +84,45 @@ class ExportBar(QWidget):
 
     def refresh(self) -> None:
         self._running.setVisible(self._exporter.is_running)
-        self._export.setEnabled(
-            self._workspace.animation is not None and not self._exporter.is_running
-        )
+        ready = self._workspace.animation is not None and not self._exporter.is_running
+        self._export.setEnabled(ready)
+        self._export_to.setEnabled(ready)
+
+        trimming = self._workspace.session.trimming
+        with QSignalBlocker(self._trim), QSignalBlocker(self._square):
+            self._trim.setChecked(trimming.enabled)
+            self._square.setCurrentIndex(self._square.findData(trimming.square_ratio))
+        self._square.setEnabled(trimming.enabled)
+
+    def _on_trimming_changed(self) -> None:
+        trimming = Trimming(self._trim.isChecked(), self._square.currentData())
+        self._workspace.set_trimming(trimming)
 
     def _on_progress(self, done: int, total: int) -> None:
         self._progress.setMaximum(total)
         self._progress.setValue(done)
 
-    def _start(self) -> None:
+    def _start(self, target: Path | None = None) -> None:
         workspace = self._workspace
-        self._exporter.start(workspace.project, [workspace.animation_id], allow_still=True)
+        self._exporter.start(
+            workspace.project,
+            [workspace.animation_id],
+            allow_still=True,
+            trimming=workspace.session.trimming,
+            target=target,
+        )
+
+    def _start_elsewhere(self) -> None:
+        animation = self._workspace.animation
+        name = self._workspace.project.full_name(animation)
+        # Без «_min»: в обраному місці плутати анімацію нема з чим.
+        file_name = export_file_name(
+            safe_file_names([name])[name],
+            animation,
+            still=animation.single_frame,
+            trimming=FULL_SIZE,
+        )
+        target = ask_save_path(self, self._last_folder / file_name)
+        if target:
+            self._last_folder = target.parent
+            self._start(target)

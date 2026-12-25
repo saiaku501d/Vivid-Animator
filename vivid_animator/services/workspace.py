@@ -29,6 +29,7 @@ from ..core.model import (
     Session,
     SortingRule,
     SpriteObject,
+    Trimming,
 )
 from ..storage.repository import ProjectRepository
 from .background import BackgroundRunner
@@ -182,6 +183,10 @@ class Workspace(QObject):
         if folders != self._session.expanded:
             self._session = replace(self._session, expanded=folders)
             self._notify()
+
+    def set_trimming(self, trimming: Trimming) -> None:
+        self._session = replace(self._session, trimming=trimming)
+        self._notify()
 
     # --- Анімації ---
 
@@ -581,11 +586,15 @@ class Workspace(QObject):
         return Snapshot(self._project, self._session, self._animation_id)
 
     def _restore(self, snapshot: Snapshot) -> None:
-        # Згорнутість папок – не правка: лишається поточною. Зі знімка береться
-        # лише стан тих папок, яких зараз немає і які от-от повернуться.
+        # Згорнутість папок і вид експорту – не правка: лишаються поточними. Зі знімка
+        # береться лише стан тих папок, яких зараз немає і які от-от повернуться.
         returning = snapshot.session.expanded - self._project.locations
         self._project = snapshot.project
-        self._session = replace(snapshot.session, expanded=self._session.expanded | returning)
+        self._session = replace(
+            snapshot.session,
+            expanded=self._session.expanded | returning,
+            trimming=self._session.trimming,
+        )
         self._animation_id = snapshot.animation_id
         self._fix_session()
         self._reveal_animation()

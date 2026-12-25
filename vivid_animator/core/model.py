@@ -239,12 +239,26 @@ class Project:
 
 
 @dataclass(frozen=True)
+class Trimming:
+    """Експорт мінімального розміру: без порожніх країв і, якщо виходить, квадратний."""
+
+    enabled: bool = False
+    # У скільки разів довша сторона може бути більшою, щоб доповнити картинку до квадрата.
+    # 1 – не доповнювати.
+    square_ratio: float = 1.5
+
+
+FULL_SIZE = Trimming()
+
+
+@dataclass(frozen=True)
 class Session:
     """Що зараз відкрито. Зберігається на диск, але не є частиною історії правок."""
 
     profile: str = DEFAULT_PROFILE
     version_id: str | None = None
     expanded: frozenset[Location] = frozenset()  # розгорнуті папки
+    trimming: Trimming = FULL_SIZE
 
 
 @dataclass(frozen=True)
