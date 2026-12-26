@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QContextMenuEvent
@@ -15,20 +16,20 @@ from PyQt6.QtWidgets import QAbstractItemView, QMenu, QTreeWidgetItem
 
 from ..core.catalog import SpriteCatalog
 from ..core.edits import NodePath
-from ..core.model import Layer, SpriteObject
+from ..core.model import Layer, SpriteObject, Style
+from ..core.styles import deviations
 from ..core.timeline import object_frame_count
 from .drop_tree import DropTree, Where
+from .setting_text import describe_deviations, describe_settings
 
-_SETTING_LABELS = {
-    "mirrored": "відзеркалення",
-    "freeze_last": "заморозка",
-    "start_frame": "з кадру",
-    "end_frame": "до кадру",
-    "frame_range": "діапазон",
-    "offset_x": "зсув X",
-    "offset_y": "зсув Y",
-    "opacity": "прозорість",
-}
+
+@dataclass(frozen=True)
+class MenuEntry:
+    text: str
+    action: Callable[[], None] | None = None
+    enabled: bool = True
+    checked: bool = False
+    children: tuple[MenuEntry, ...] = ()  # непорожньо – це підменю
 
 
 class LayerTree(DropTree):
@@ -38,11 +39,14 @@ class LayerTree(DropTree):
     layer_detached = pyqtSignal(object, int)  # NodePath, позиція
     overrides_cleared = pyqtSignal(object)  # NodePath
     settings_requested = pyqtSignal(object)  # NodePath об'єкта або шару
+    style_chosen = pyqtSignal(object, object)  # NodePath об'єкта або шару, id стилю або None
+    styles_requested = pyqtSignal()
 
     def __init__(self, *, background: bool = False) -> None:
         super().__init__()
         self._is_background = background
         self._objects: tuple[SpriteObject, ...] = ()
+        self._styles: tuple[Style, ...] = ()
         self._shown: tuple | None = None
         self.setHeaderHidden(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -57,9 +61,10 @@ class LayerTree(DropTree):
         objects: tuple[SpriteObject, ...],
         naming_rules: Mapping[str, str],
         catalog: SpriteCatalog | None,
+        styles: tuple[Style, ...] = (),
     ) -> None:
         """`owner` – id анімації; за її зміни згорнутість і вибір скидаються."""
-        shown = (owner, objects, naming_rules, catalog)
+        shown = (owner, objects, naming_rules, catalog, styles)
         if shown == self._shown:
             return
         same_owner = self._shown is not None and self._shown[0] == owner
@@ -69,13 +74,17 @@ class LayerTree(DropTree):
 
         self._shown = shown
         self._objects = objects
+        self._styles = styles
+        styles_by_id = {style.id: style for style in styles}
         with QSignalBlocker(self):
             self.clear()
             for obj in objects:
                 count = object_frame_count(obj, catalog) if catalog else None
                 label = object_label(obj, count, background=self._is_background)
                 item = _object_item(obj, label)
-                item.addChildren([_layer_item(layer, naming_rules) for layer in obj.layers])
+                for layer in obj.layers:
+                    label = layer_label(layer, obj, naming_rules, styles_by_id.get(layer.style_id))
+                    item.addChild(_checkable_item(label, layer.color, layer.enabled))
                 self.addTopLevelItem(item)
                 item.setExpanded(not any(obj is c or obj.name == c.name for c in collapsed))
             if selected is not None:
@@ -147,28 +156,59 @@ class LayerTree(DropTree):
         if path is None:
             return
         menu = QMenu(self)
-        for text, action, enabled in self.context_actions(path):
-            entry = menu.addAction(text)
-            entry.setEnabled(enabled)
-            entry.triggered.connect(lambda checked, action=action: action())
+        _fill_menu(menu, self.menu_entries(path))
         menu.exec(event.globalPos())
 
-    def context_actions(self, path: NodePath) -> list[tuple[str, Callable[[], None], bool]]:
-        """(текст, дія, чи доступна) для меню вузла."""
+    def menu_entries(self, path: NodePath) -> list[MenuEntry]:
         owner = NodePath(path.object)
-        actions = [("📦 Налаштування об'єкта…", lambda: self.settings_requested.emit(owner), True)]
-        if path.layer is not None:
-            has_own = bool(_node(self._objects, path).overrides)
-            actions = [
-                ("✏️ Налаштування шару…", lambda: self.settings_requested.emit(path), True),
-                (
-                    "↩️ Успадкувати все від об'єкта",
-                    lambda: self.overrides_cleared.emit(path),
-                    has_own,
+        object_settings = MenuEntry(
+            "📦 Налаштування об'єкта…", lambda: self.settings_requested.emit(owner)
+        )
+        if path.layer is None:
+            layers = self._objects[path.object].layers
+            return [
+                object_settings,
+                MenuEntry(
+                    "🎨 Стиль усіх шарів",
+                    enabled=bool(layers),
+                    children=self._style_entries(path, {layer.style_id for layer in layers}),
                 ),
-                *actions,
             ]
-        return actions
+        layer = _node(self._objects, path)
+        entries = [
+            MenuEntry("✏️ Налаштування шару…", lambda: self.settings_requested.emit(path)),
+            MenuEntry(
+                "↩️ Успадкувати все від об'єкта",
+                lambda: self.overrides_cleared.emit(path),
+                enabled=bool(layer.overrides),
+            ),
+            MenuEntry("🎨 Стиль", children=self._style_entries(path, {layer.style_id})),
+            object_settings,
+        ]
+        style = next((style for style in self._styles if style.id == layer.style_id), None)
+        if deviations(layer, self._objects[path.object], style):
+            restore = MenuEntry(
+                f"🎨 Виправити за стилем «{style.name}»",
+                lambda: self.style_chosen.emit(path, style.id),
+            )
+            entries.insert(0, restore)
+        return entries
+
+    def _style_entries(self, path: NodePath, current: set[str | None]) -> tuple[MenuEntry, ...]:
+        """`current` – стилі, які зараз мають шари; позначається лише спільний для всіх."""
+
+        def entry(text: str, style_id: str | None) -> MenuEntry:
+            return MenuEntry(
+                text,
+                lambda: self.style_chosen.emit(path, style_id),
+                checked=current == {style_id},
+            )
+
+        return (
+            entry("Без стилю", None),
+            *(entry(style.name, style.id) for style in self._styles),
+            MenuEntry("Керувати стилями…", self.styles_requested.emit),
+        )
 
     def plan_drop(self, item: QTreeWidgetItem | None, where: Where) -> Callable[[], None] | None:
         source = self.selected_path()
@@ -247,24 +287,40 @@ def object_label(obj: SpriteObject, frame_count: int | None, *, background: bool
     return f"{' '.join(parts)}  [{obj.pattern}]"
 
 
-def layer_label(layer: Layer, naming_rules: Mapping[str, str]) -> str:
+def _fill_menu(menu: QMenu, entries: Iterable[MenuEntry]) -> None:
+    for entry in entries:
+        if entry.children:
+            submenu = menu.addMenu(entry.text)
+            submenu.setEnabled(entry.enabled)
+            _fill_menu(submenu, entry.children)
+            continue
+        item = menu.addAction(entry.text)
+        item.setEnabled(entry.enabled)
+        item.setCheckable(entry.checked)
+        item.setChecked(entry.checked)
+        item.triggered.connect(lambda _, action=entry.action: action())
+
+
+def layer_label(
+    layer: Layer, owner: SpriteObject, naming_rules: Mapping[str, str], style: Style | None
+) -> str:
     text = layer.name
     labels = [label for part, label in naming_rules.items() if part in layer.name]
     if labels:
         text += f"   ——  {', '.join(labels)}"
-    if layer.overrides:
-        own = (
-            f"{_SETTING_LABELS[name]} {_format_value(value)}"
-            for name, value in layer.overrides.items()
-        )
-        text += f"   ⚙️ власні: {', '.join(own)}"
+    if style:
+        wrong = deviations(layer, owner, style)
+        text += f"   🎨 {style.name}"
+        if wrong:
+            text += f"   ⚠️ не за стилем: {describe_deviations(wrong)}"
+    own = {
+        name: value
+        for name, value in layer.overrides.items()
+        if style is None or name not in style.settings
+    }
+    if own:
+        text += f"   ⚙️ власні: {describe_settings(own)}"
     return text
-
-
-def _format_value(value: object) -> str:
-    if isinstance(value, bool):
-        return "увімк." if value else "вимк."
-    return str(value) or "—"
 
 
 def _object_item(obj: SpriteObject, label: str) -> QTreeWidgetItem:
@@ -274,10 +330,6 @@ def _object_item(obj: SpriteObject, label: str) -> QTreeWidgetItem:
     font.setBold(True)
     item.setFont(0, font)
     return item
-
-
-def _layer_item(layer: Layer, naming_rules: Mapping[str, str]) -> QTreeWidgetItem:
-    return _checkable_item(layer_label(layer, naming_rules), layer.color, layer.enabled)
 
 
 def _checkable_item(text: str, color: str, checked: bool) -> QTreeWidgetItem:

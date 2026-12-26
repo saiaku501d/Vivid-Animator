@@ -18,6 +18,7 @@ from vivid_animator.core.model import (
     Project,
     Session,
     SpriteObject,
+    Style,
     TagGroup,
     Trimming,
 )
@@ -60,7 +61,7 @@ DOCUMENT = Document(
                         "o",
                         "o*",
                         settings=LayerSettings(opacity=50),
-                        layers=(Layer("o_B", "o_B", overrides={"offset_x": 3}),),
+                        layers=(Layer("o_B", "o_B", overrides={"offset_x": 3}, style_id="s1"),),
                     ),
                 ),
                 background=Background(
@@ -76,6 +77,7 @@ DOCUMENT = Document(
         name_separator="_",
         tag_groups=(TagGroup("Люди", ("Герой", "Аой")), TagGroup("", ("Ніде не вжитий",))),
         naming_rules={"_J": "куртка"},
+        styles=(Style("s1", "Тіні", {"opacity": 60, "mirrored": False}, ("_S", "_shadow")),),
     ),
     Session("Інший", "v1", frozenset({Location("Інший", ("А",))}), Trimming(True, 2.0)),
 )
@@ -347,3 +349,16 @@ def test_seventh_format_is_upgraded(repository):
         document.project.versions,
         document.project.animations,
     )
+
+
+def test_eighth_format_is_upgraded(repository):
+    """Формат, що був до стилів шарів."""
+    objects = (SpriteObject("o", "o", layers=(Layer("o_B", "o_B", overrides={"opacity": 5}),)),)
+    animation = Animation("a", objects=objects, background=Background(objects=objects))
+    document = Document(Project(animations={"a": animation}))
+    raw = encode(document)
+    del raw["styles"]
+    for owner in (raw["animations"]["a"], raw["animations"]["a"]["background"]):
+        del owner["objects"][0]["layers"][0]["style_id"]
+    write(repository, {**raw, "schema_version": 8})
+    assert repository.load() == document

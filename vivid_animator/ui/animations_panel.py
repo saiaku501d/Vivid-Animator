@@ -26,6 +26,7 @@ from .dialogs.dictionary import DictionaryDialog
 from .dialogs.distribute import DistributeDialog
 from .dialogs.move import MoveDialog
 from .dialogs.sorting import SortingDialog
+from .dialogs.styles import StylesDialog
 from .dialogs.tags import TagsDialog
 from .helpers import ask_text, confirm, make_button, showing_edit_errors
 from .tag_filter import TagFilter
@@ -123,6 +124,7 @@ class AnimationsPanel(QWidget):
         layout.addWidget(
             make_button("↕️ Правила сортування шарів", self._edit_sorting, color="#9C27B0")
         )
+        layout.addWidget(make_button("🎨 Стилі шарів", self._edit_styles, color="#009688"))
         layout.addWidget(QLabel("<hr>"))
         layout.addWidget(self._export_all)
         return group
@@ -360,6 +362,9 @@ class AnimationsPanel(QWidget):
         dialog = SortingDialog(self, self._workspace.project.sorting_rules)
         if dialog.exec():
             self._workspace.set_sorting_rules(dialog.rules())
+
+    def _edit_styles(self) -> None:
+        StylesDialog(self, self._workspace).exec()
 
     # --- Експорт ---
 

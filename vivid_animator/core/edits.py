@@ -41,12 +41,12 @@ def new_id() -> str:
 
 
 def add_animation(project: Project, animation_id: str, animation: Animation) -> Project:
-    animation = replace(animation, name=_required(animation.name))
+    animation = replace(animation, name=required_name(animation.name))
     return _checked(replace(project, animations={**project.animations, animation_id: animation}))
 
 
 def rename_animation(project: Project, animation_id: str, name: str) -> Project:
-    return _checked(update_animation(project, animation_id, name=_required(name)))
+    return _checked(update_animation(project, animation_id, name=required_name(name)))
 
 
 def update_animation(project: Project, animation_id: str, **changes: Any) -> Project:
@@ -94,7 +94,7 @@ class Items:
 
 
 def add_folder(project: Project, folder: Location) -> Project:
-    folder = folder.parent.child(_required(folder.name))
+    folder = folder.parent.child(required_name(folder.name))
     if folder in project.folders:
         raise EditError(f"Папка «{folder.name}» тут уже є.")
     return _checked(replace(project, folders=project.folders | {folder}))
@@ -102,7 +102,7 @@ def add_folder(project: Project, folder: Location) -> Project:
 
 def rename_folder(project: Project, folder: Location, name: str) -> Project:
     """Перейменовує папку разом з її головною анімацією (див. `Animation.is_main`)."""
-    renamed = folder.parent.child(_required(name))
+    renamed = folder.parent.child(required_name(name))
     if renamed == folder:
         return project
     if renamed in project.folders:
@@ -256,7 +256,7 @@ def _without_manual_tags(project: Project, tags: Collection[str]) -> Project:
 
 
 def _new_tag(project: Project, tag: str, instead_of: str | None = None) -> str:
-    tag = _required(tag)
+    tag = required_name(tag)
     taken = {known.casefold() for known in project.tags if known != instead_of}
     if tag.casefold() in taken:
         raise EditError(f"Теґ «{tag}» уже є.")
@@ -316,7 +316,7 @@ def _map_tag_groups(project: Project, tags_of: Callable[[TagGroup], Iterable[str
 
 
 def _new_tag_group(project: Project, name: str, instead_of: str | None = None) -> str:
-    name = _required(name)
+    name = required_name(name)
     taken = {g.name.casefold() for g in project.tag_groups if g.name != instead_of}
     if name.casefold() in taken:
         raise EditError(f"Папка теґів «{name}» уже є.")
@@ -359,7 +359,7 @@ def with_all_folders(project: Project) -> Project:
     return replace(project, folders=folders)
 
 
-def _required(name: str) -> str:
+def required_name(name: str) -> str:
     name = name.strip()
     if not name:
         raise EditError("Назва не може бути порожньою.")
@@ -390,7 +390,7 @@ def delete_profile(project: Project, name: str) -> Project:
 
 
 def _new_profile_name(project: Project, name: str) -> str:
-    name = _required(name)
+    name = required_name(name)
     if name in project.profiles:
         raise EditError("Такий профіль вже існує!")
     return name
@@ -489,12 +489,12 @@ def replace_object(objects: Objects, index: int, new: SpriteObject) -> Objects:
 def set_node_enabled(objects: Objects, path: NodePath, enabled: bool) -> Objects:
     if path.layer is None:
         return replace_object(objects, path.object, replace(objects[path.object], enabled=enabled))
-    return _update_layer(objects, path, lambda layer: replace(layer, enabled=enabled))
+    return update_layer(objects, path, lambda layer: replace(layer, enabled=enabled))
 
 
-def set_overrides(objects: Objects, path: NodePath, overrides: Mapping[str, Any]) -> Objects:
-    """Замінює власні налаштування шару; решту він успадковує від об'єкта."""
-    return _update_layer(objects, path, lambda layer: replace(layer, overrides=dict(overrides)))
+def clear_overrides(objects: Objects, path: NodePath) -> Objects:
+    """Скидає власні налаштування шару: далі він повністю успадковує об'єкт."""
+    return update_layer(objects, path, lambda layer: replace(layer, overrides={}))
 
 
 def remove_node(objects: Objects, path: NodePath) -> Objects:
@@ -555,7 +555,7 @@ def _layer(objects: Objects, path: NodePath) -> Layer:
     return objects[path.object].layers[path.layer]
 
 
-def _update_layer(objects: Objects, path: NodePath, update: Callable[[Layer], Layer]) -> Objects:
+def update_layer(objects: Objects, path: NodePath, update: Callable[[Layer], Layer]) -> Objects:
     obj = objects[path.object]
     layers = tuple(update(lyr) if i == path.layer else lyr for i, lyr in enumerate(obj.layers))
     return replace_object(objects, path.object, replace(obj, layers=layers))

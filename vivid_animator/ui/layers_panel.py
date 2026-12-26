@@ -8,11 +8,15 @@ from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..core.edits import NodePath
+from ..core.model import SpriteObject
+from ..core.styles import StyledLayer, styled_layers
 from ..services.workspace import Workspace
 from .dialogs.layer import LayerDialog
 from .dialogs.sprite_object import SpriteObjectDialog
+from .dialogs.styles import StylesDialog
 from .helpers import make_button
 from .layer_tree import LayerTree
+from .setting_text import describe_deviations
 
 
 class LayersPanel(QWidget):
@@ -31,9 +35,9 @@ class LayersPanel(QWidget):
         self._tree.object_moved.connect(edit(workspace.move_object))
         self._tree.layer_moved.connect(edit(workspace.move_layer))
         self._tree.layer_detached.connect(edit(workspace.detach_layer))
-        self._tree.overrides_cleared.connect(
-            lambda path: workspace.set_overrides(path, {}, background=background)
-        )
+        self._tree.overrides_cleared.connect(edit(workspace.clear_overrides))
+        self._tree.style_chosen.connect(edit(workspace.apply_style))
+        self._tree.styles_requested.connect(lambda: StylesDialog(self, workspace).exec())
         self._tree.settings_requested.connect(self._edit_node)
         self._tree.itemSelectionChanged.connect(self._on_selection_changed)
         self._tree.itemDoubleClicked.connect(lambda: QTimer.singleShot(0, self._edit))
@@ -44,6 +48,17 @@ class LayersPanel(QWidget):
         self.buttons.addWidget(make_button("📦 Шаблон…" if background else "📦 Додати", self._add))
         self.buttons.addWidget(self._edit_button)
         self.buttons.addWidget(self._delete_button)
+
+        self._warning = QLabel()
+        self._warning.setWordWrap(True)
+        self._restore_button = make_button(
+            "🎨 Виправити",
+            lambda: workspace.restore_styles([styled.ref for styled in self._deviating()]),
+            tooltip="Повернути шарам зі списку значення їхніх стилів",
+        )
+        warning_row = QHBoxLayout()
+        warning_row.addWidget(self._warning, 1)
+        warning_row.addWidget(self._restore_button)
 
         order = QLabel("Від заднього плану (вгорі) до переднього (внизу):")
         order.setStyleSheet("color: gray; font-style: italic;")
@@ -58,6 +73,7 @@ class LayersPanel(QWidget):
                 text_color="black",
             )
         )
+        layout.addLayout(warning_row)
         layout.addWidget(order)
         layout.addWidget(self._tree)
         workspace.changed.connect(self.refresh)
@@ -77,13 +93,34 @@ class LayersPanel(QWidget):
             self._objects(),
             workspace.project.naming_rules,
             workspace.backgrounds if self._is_background else workspace.catalog,
+            workspace.project.styles,
         )
+        deviating = self._deviating()
+        self._warning.setText(f"⚠️ Розходяться зі стилем шарів: {len(deviating)}")
+        self._warning.setToolTip(
+            "\n".join(
+                f"{styled.layer.name} («{styled.style.name}»): "
+                f"{describe_deviations(styled.deviations)}"
+                for styled in deviating
+            )
+        )
+        self._warning.setVisible(bool(deviating))
+        self._restore_button.setVisible(bool(deviating))
 
-    def _objects(self):
+    def _objects(self) -> tuple[SpriteObject, ...]:
         animation = self._workspace.animation
-        if animation is None:
-            return ()
-        return animation.background.objects if self._is_background else animation.objects
+        return animation.objects_of(self._is_background) if animation else ()
+
+    def _deviating(self) -> list[StyledLayer]:
+        """Шари цієї вкладки, що розходяться зі своїм стилем."""
+        workspace = self._workspace
+        if workspace.animation is None:
+            return []
+        return [
+            styled
+            for styled in styled_layers(workspace.project, [workspace.animation_id])
+            if styled.deviations and styled.ref.background == self._is_background
+        ]
 
     def _on_selection_changed(self) -> None:
         path = self._tree.selected_path()
@@ -109,9 +146,10 @@ class LayersPanel(QWidget):
             if dialog.exec():
                 self._workspace.replace_object(path.object, dialog.result_object(), **where)
             return
-        dialog = LayerDialog(self, obj.layers[path.layer], obj, **where)
+        styles = self._workspace.project.styles
+        dialog = LayerDialog(self, obj.layers[path.layer], obj, styles, **where)
         if dialog.exec():
-            self._workspace.set_overrides(path, dialog.overrides(), **where)
+            self._workspace.replace_layer(path, dialog.result_layer(), **where)
 
     def _delete(self) -> None:
         path = self._tree.selected_path()

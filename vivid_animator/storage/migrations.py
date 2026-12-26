@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 class UnsupportedSchemaError(Exception):
@@ -219,6 +219,31 @@ def _from_7_to_8(old: Raw) -> Raw:
     }
 
 
+def _from_8_to_9(old: Raw) -> Raw:
+    """З'являються стилі шарів."""
+
+    def convert_objects(objects: list[Raw]) -> list[Raw]:
+        return [
+            {**obj, "layers": [{**layer, "style_id": None} for layer in obj["layers"]]}
+            for obj in objects
+        ]
+
+    def convert(animation: Raw) -> Raw:
+        background = animation["background"]
+        return {
+            **animation,
+            "objects": convert_objects(animation["objects"]),
+            "background": {**background, "objects": convert_objects(background["objects"])},
+        }
+
+    return {
+        **old,
+        "schema_version": 9,
+        "styles": [],
+        "animations": {id: convert(animation) for id, animation in old["animations"].items()},
+    }
+
+
 _MIGRATIONS = {
     1: _from_1_to_2,
     2: _from_2_to_3,
@@ -227,4 +252,5 @@ _MIGRATIONS = {
     5: _from_5_to_6,
     6: _from_6_to_7,
     7: _from_7_to_8,
+    8: _from_8_to_9,
 }

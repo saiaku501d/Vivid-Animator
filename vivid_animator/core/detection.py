@@ -8,8 +8,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .catalog import SpriteCatalog, SpriteFile
-from .model import BASE_RULE, DEFAULT_NAMING, FileNaming, Layer, Project, SortingRule, SpriteObject
-from .naming import is_part_end
+from .model import (
+    BASE_RULE,
+    DEFAULT_NAMING,
+    FileNaming,
+    Layer,
+    Project,
+    SortingRule,
+    SpriteObject,
+    Style,
+)
+from .naming import suffix_position
+from .styles import matching_style, with_style
 
 
 @dataclass(frozen=True)
@@ -23,8 +33,11 @@ def detect_layers(
     objects: tuple[SpriteObject, ...],
     catalog: SpriteCatalog,
     rules: tuple[SortingRule, ...],
+    styles: tuple[Style, ...] = (),
 ) -> DetectionResult:
     """Додає нові шари, прибирає виключені й розставляє всі за правилами.
+
+    Новий шар з суфіксом стилю одразу отримує цей стиль; наявні не змінюються.
 
     Файл дістається першому об'єкту, чий шаблон підійшов. Наступні отримають
     його лише за увімкненого `allow_duplicates`.
@@ -55,11 +68,14 @@ def detect_layers(
             found.setdefault(file.key.lower(), file.key)
 
         layers += [
-            Layer(
-                key=key,
-                name=key,
-                color=obj.color,
-                enabled=is_visible_by_default(key, rules, naming),
+            with_style(
+                Layer(
+                    key=key,
+                    name=key,
+                    color=obj.color,
+                    enabled=is_visible_by_default(key, rules, naming),
+                ),
+                matching_style(key, styles, naming),
             )
             for lowered, key in found.items()
             if lowered not in known
@@ -119,22 +135,14 @@ def _sort_key(
 
 
 def _matching_rule(key: str, rules: tuple[SortingRule, ...], naming: FileNaming) -> int | None:
-    """Індекс правила з найдовшим суфіксом (за рівності – найближчим до кінця).
-
-    Суфіксом вважається текст у кінці назви або перед розділювачем чи цифрою:
-    правило "_B" підходить до "hero_B", "hero_B_over" і "hero_B2", але не до "hero_Body".
-    """
-    lowered = key.lower()
+    """Індекс правила з найдовшим суфіксом (за рівності – найближчим до кінця)."""
     best: tuple[int, int] | None = None
     best_index = None
     for index, rule in enumerate(rules):
-        suffix = rule.text.lower()
-        if not suffix or rule.text == BASE_RULE:
+        position = suffix_position(key, rule.text, naming)
+        if position is None or rule.text == BASE_RULE:
             continue
-        position = lowered.rfind(suffix)
-        if position < 0 or not is_part_end(key, position + len(suffix), naming):
-            continue
-        if best is None or (len(suffix), position) > best:
-            best = (len(suffix), position)
+        if best is None or (len(rule.text), position) > best:
+            best = (len(rule.text), position)
             best_index = index
     return best_index

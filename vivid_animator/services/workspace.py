@@ -6,14 +6,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from ..core import edits
+from ..core import edits, styles
 from ..core.catalog import (
     CatalogCache,
     Source,
@@ -32,13 +32,16 @@ from ..core.model import (
     Document,
     FileNaming,
     GameVersion,
+    Layer,
     Location,
     Project,
     Session,
     SortingRule,
     SpriteObject,
+    Style,
     Trimming,
 )
+from ..core.styles import LayerRef
 from ..storage.repository import ProjectRepository
 from .background import BackgroundRunner
 
@@ -465,6 +468,37 @@ class Workspace(QObject):
     def set_sorting_rules(self, rules: tuple[SortingRule, ...]) -> None:
         self._commit("Правила сортування", edits.set_sorting_rules(self._project, rules))
 
+    # --- Стилі шарів ---
+
+    def set_style(self, style: Style) -> None:
+        """Додає або змінює стиль. Пов'язані шари самі не змінюються (див. `core/styles.py`)."""
+        label = "Зміна стилю" if self._project.style(style.id) else "Новий стиль"
+        self._commit(label, styles.set_style(self._project, style))
+
+    def delete_style(self, style_id: str) -> None:
+        self._commit("Видалення стилю", styles.delete_style(self._project, style_id))
+
+    def link_layers(self, refs: Sequence[LayerRef], style_id: str) -> None:
+        """Пов'язує шари зі стилем; розбіжності лишаються, доки їх не виправлять."""
+        project = styles.link_layers(self._project, refs, style_id)
+        self._commit("Пов'язування зі стилем", project)
+
+    def restore_styles(self, refs: Sequence[LayerRef]) -> None:
+        """Повертає вказаним шарам значення їхніх стилів."""
+        self._commit("Виправлення за стилем", styles.restore_styles(self._project, refs))
+        self.message.emit(f"✅ Виправлено за стилем шарів: {len(refs)}")
+
+    def apply_style(
+        self, path: NodePath, style_id: str | None, *, background: bool = False
+    ) -> None:
+        """Надає стиль шару або всім шарам об'єкта. None – від'єднує від стилю."""
+        style = self._project.style(style_id)
+        self._edit_objects(
+            "Стиль шару" if path.layer is not None else "Стиль шарів",
+            lambda objects: styles.apply_style(objects, path, style),
+            background,
+        )
+
     # --- Об'єкти й шари ---
 
     # `background` – чи йдеться про фон анімації, а не про неї саму.
@@ -491,13 +525,17 @@ class Workspace(QObject):
             "Видалення", lambda objects: edits.remove_node(objects, path), background
         )
 
-    def set_overrides(
-        self, path: NodePath, overrides: Mapping[str, Any], *, background: bool = False
-    ) -> None:
-        """Власні налаштування шару, напр. `{"offset_x": 5}`; порожньо – усе від об'єкта."""
+    def replace_layer(self, path: NodePath, new: Layer, *, background: bool = False) -> None:
         self._edit_objects(
-            "Налаштування шару" if overrides else "Скидання налаштувань шару",
-            lambda objects: edits.set_overrides(objects, path, overrides),
+            "Налаштування шару",
+            lambda objects: edits.update_layer(objects, path, lambda _: new),
+            background,
+        )
+
+    def clear_overrides(self, path: NodePath, *, background: bool = False) -> None:
+        self._edit_objects(
+            "Скидання налаштувань шару",
+            lambda objects: edits.clear_overrides(objects, path),
             background,
         )
 
@@ -529,16 +567,14 @@ class Workspace(QObject):
         background: bool,
     ) -> None:
         animation = self._require_animation()
-        objects = edit(animation.background.objects if background else animation.objects)
+        objects = edit(animation.objects_of(background))
         self._commit(label, self._with_objects(objects, background))
 
     def _with_objects(
         self, objects: tuple[SpriteObject, ...], background: bool, **changes: Any
     ) -> Project:
-        if background:
-            changes["background"] = replace(self.animation.background, objects=objects)
-        else:
-            changes["objects"] = objects
+        changed = self.animation.with_objects(objects, background)
+        changes |= {"objects": changed.objects, "background": changed.background}
         return edits.update_animation(self._project, self._animation_id, **changes)
 
     # --- Файли гри ---
@@ -643,8 +679,10 @@ class Workspace(QObject):
 
     def _apply_detection(self, catalog: SpriteCatalog, background: bool) -> None:
         animation = self.animation
-        objects = animation.background.objects if background else animation.objects
-        result = detect_layers(objects, catalog, self._project.sorting_rules)
+        project = self._project
+        result = detect_layers(
+            animation.objects_of(background), catalog, project.sorting_rules, project.styles
+        )
         if not result.changed:
             self.message.emit("⚠️ Змін не виявлено (нові файли не знайдено або відфільтровано).")
             return

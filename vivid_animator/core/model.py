@@ -45,6 +45,19 @@ SETTING_NAMES = tuple(f.name for f in fields(LayerSettings))
 
 
 @dataclass(frozen=True)
+class Style:
+    """Затверджені значення для категорії шарів, напр. прозорість усіх тіней.
+
+    Це взірець, з яким шари порівнюються: зміна стилю сама їх не змінює.
+    """
+
+    id: str
+    name: str
+    settings: Mapping[str, Any]  # лише ті налаштування, які стиль визначає
+    suffixes: tuple[str, ...] = ()  # знайдені шари з таким суфіксом одразу отримують стиль
+
+
+@dataclass(frozen=True)
 class Layer:
     key: str  # назва файлу без номера кадру, напр. "hero_B" (див. `FileNaming`)
     name: str
@@ -52,6 +65,7 @@ class Layer:
     enabled: bool = True
     # Власні значення шару. Чого тут немає, те успадковується від об'єкта.
     overrides: Mapping[str, Any] = field(default_factory=dict)
+    style_id: str | None = None  # взірець, з яким звіряються налаштування (див. `Style`)
 
     def effective_settings(self, inherited: LayerSettings) -> LayerSettings:
         return replace(inherited, **self.overrides) if self.overrides else inherited
@@ -153,6 +167,15 @@ class Animation:
         """
         return bool(self.location.path) and self.location.path[-1] == self.name
 
+    def objects_of(self, background: bool) -> tuple[SpriteObject, ...]:
+        """Об'єкти самої анімації або її фону."""
+        return self.background.objects if background else self.objects
+
+    def with_objects(self, objects: tuple[SpriteObject, ...], background: bool) -> Animation:
+        if background:
+            return replace(self, background=replace(self.background, objects=objects))
+        return replace(self, objects=objects)
+
 
 class FramePosition(str, Enum):
     """Де в назві файлу шукати номер кадру."""
@@ -231,6 +254,7 @@ class Project:
     tag_groups: tuple[TagGroup, ...] = (TagGroup(),)  # порядок папок і теґів задає користувач
     naming_rules: Mapping[str, str] = field(default_factory=dict)  # підписи до частин назв шарів
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
+    styles: tuple[Style, ...] = ()
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -244,6 +268,9 @@ class Project:
 
     def version(self, version_id: str | None) -> GameVersion | None:
         return next((v for v in self.versions if v.id == version_id), None)
+
+    def style(self, style_id: str | None) -> Style | None:
+        return next((style for style in self.styles if style.id == style_id), None)
 
     def full_name(self, animation: Animation) -> str:
         """Назва разом з папками. Унікальна в проєкті; з неї складається ім'я файлу."""

@@ -23,6 +23,7 @@ from ..core.model import (
     Session,
     SortingRule,
     SpriteObject,
+    Style,
     TagGroup,
     Trimming,
 )
@@ -39,6 +40,7 @@ def encode(document: Document) -> Raw:
         "profiles": list(project.profiles),
         "naming_rules": dict(project.naming_rules),
         "sorting_rules": [asdict(rule) for rule in project.sorting_rules],
+        "styles": [asdict(style) for style in project.styles],
         "name_separator": project.name_separator,
         "folders": _encode_locations(project.folders),
         "tag_groups": [asdict(group) for group in project.tag_groups],
@@ -76,6 +78,7 @@ def decode(raw: Raw) -> Document:
         tag_groups=_tag_groups(raw["tag_groups"], animations.values()),
         naming_rules=dict(raw["naming_rules"]),
         sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
+        styles=tuple(_style(style) for style in raw["styles"]),
     )
     return Document(
         project=with_all_folders(project),
@@ -152,7 +155,16 @@ def _object(raw: Raw) -> SpriteObject:
 
 
 def _layer(raw: Raw) -> Layer:
-    unknown = set(raw["overrides"]) - set(SETTING_NAMES)
+    _check_settings(raw["overrides"])
+    return Layer(**raw)
+
+
+def _style(raw: Raw) -> Style:
+    _check_settings(raw["settings"])
+    return Style(**{**raw, "suffixes": tuple(raw["suffixes"])})
+
+
+def _check_settings(settings: Raw) -> None:
+    unknown = set(settings) - set(SETTING_NAMES)
     if unknown:
         raise ValueError(f"невідомі налаштування шару: {', '.join(sorted(unknown))}")
-    return Layer(**raw)

@@ -107,5 +107,17 @@ def is_part_end(name: str, position: int, naming: FileNaming) -> bool:
     return naming.split_camel_case and char.isupper() and not name[position - 1].isupper()
 
 
+def suffix_position(name: str, suffix: str, naming: FileNaming) -> int | None:
+    """Де в назві шару стоїть суфікс; None – його там немає. Регістр не важить.
+
+    Суфіксом вважається текст у кінці назви або перед розділювачем чи цифрою:
+    "_B" є в "hero_B", "hero_B_over" і "hero_B2", але не в "hero_Body".
+    """
+    position = name.lower().rfind(suffix.lower())
+    if not suffix or position < 0 or not is_part_end(name, position + len(suffix), naming):
+        return None
+    return position
+
+
 def _char_class(chars: str) -> str:
     return f"[{re.escape(chars)}]" if chars else "(?:)"
