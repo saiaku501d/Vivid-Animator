@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
+from enum import Enum
 from typing import Any
 
 DEFAULT_PROFILE = "Дефолтний"
 DEFAULT_COLOR = "#FFFFFF"
 DEFAULT_EXPORT_FORMAT = "webp"
 DEFAULT_NAME_SEPARATOR = "."
+MAX_FRAMES = 1000  # більше кадрів в анімації – ознака, що номером стало щось інше
 
 # Місце в правилах сортування для шарів, до яких не підійшов жоден суфікс.
 BASE_RULE = "[БАЗА]"
@@ -43,13 +45,27 @@ SETTING_NAMES = tuple(f.name for f in fields(LayerSettings))
 
 
 @dataclass(frozen=True)
+class Style:
+    """Затверджені значення для категорії шарів чи об'єктів, напр. прозорість усіх тіней.
+
+    Це взірець, з яким їх порівнюють: зміна стилю сама нічого не змінює.
+    """
+
+    id: str
+    name: str
+    settings: Mapping[str, Any]  # лише ті налаштування, які стиль визначає
+    suffixes: tuple[str, ...] = ()  # знайдені шари з таким суфіксом одразу отримують стиль
+
+
+@dataclass(frozen=True)
 class Layer:
-    key: str  # назва файлу без номера кадру, напр. "hero_B"
+    key: str  # назва файлу без номера кадру, напр. "hero_B" (див. `FileNaming`)
     name: str
     color: str = DEFAULT_COLOR
     enabled: bool = True
     # Власні значення шару. Чого тут немає, те успадковується від об'єкта.
     overrides: Mapping[str, Any] = field(default_factory=dict)
+    style_id: str | None = None  # взірець, з яким звіряються налаштування (див. `Style`)
 
     def effective_settings(self, inherited: LayerSettings) -> LayerSettings:
         return replace(inherited, **self.overrides) if self.overrides else inherited
@@ -65,6 +81,35 @@ class SpriteObject:
     allow_duplicates: bool = False
     settings: LayerSettings = LayerSettings()
     layers: tuple[Layer, ...] = ()
+    style_id: str | None = None  # взірець для `settings`; у шарів може бути свій
+
+
+@dataclass(frozen=True)
+class Background:
+    """Фон анімації: заливка, а над нею – зображення з папки фонів версії гри.
+
+    Кадр має розмір анімації, а не фону. Масштаб і зміщення стосуються всіх зображень
+    разом; кожне має ще й власні налаштування, як звичайний шар.
+    """
+
+    enabled: bool = True
+    color: str = ""  # порожньо – без заливки
+    scale: int = 100
+    offset_x: int = 0
+    offset_y: int = 0
+    objects: tuple[SpriteObject, ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.color and not self.objects
+
+    @property
+    def is_opaque(self) -> bool:
+        """Чи закриває фон увесь кадр напевно, тобто заливкою."""
+        return self.enabled and bool(self.color)
+
+
+NO_BACKGROUND = Background()
 
 
 @dataclass(frozen=True)
@@ -111,6 +156,7 @@ class Animation:
     target_frame: int = 0
     export_format: str = DEFAULT_EXPORT_FORMAT
     objects: tuple[SpriteObject, ...] = ()
+    background: Background = NO_BACKGROUND
     tags: frozenset[str] = frozenset()  # лише призначені вручну; усі – `Project.tags_of`
 
     @property
@@ -122,14 +168,65 @@ class Animation:
         """
         return bool(self.location.path) and self.location.path[-1] == self.name
 
+    def objects_of(self, background: bool) -> tuple[SpriteObject, ...]:
+        """Об'єкти самої анімації або її фону."""
+        return self.background.objects if background else self.objects
+
+    def with_objects(self, objects: tuple[SpriteObject, ...], background: bool) -> Animation:
+        if background:
+            return replace(self, background=replace(self.background, objects=objects))
+        return replace(self, objects=objects)
+
+
+class FramePosition(str, Enum):
+    """Де в назві файлу шукати номер кадру."""
+
+    END = "end"  # hero_01, hero01
+    START = "start"  # 01_hero
+    ANYWHERE = "anywhere"  # hero_01_B: останнє число, відділене розділювачами
+    NONE = "none"  # числа – частина назви; так читаються фони
+
+
+class Alignment(str, Enum):
+    """До чого вирівнюються шари різного розміру; звідси ж відраховується зміщення."""
+
+    TOP_LEFT = "top-left"
+    TOP = "top"
+    TOP_RIGHT = "top-right"
+    LEFT = "left"
+    CENTER = "center"
+    RIGHT = "right"
+    BOTTOM_LEFT = "bottom-left"
+    BOTTOM = "bottom"
+    BOTTOM_RIGHT = "bottom-right"
+
+
+@dataclass(frozen=True)
+class FileNaming:
+    """Як гра називає файли кадрів. Розбирає назви за цими правилами `core/naming.py`."""
+
+    separators: str = "_"  # кожен символ – окремий розділювач
+    split_camel_case: bool = False  # велика літера починає нову частину назви
+    frame_position: FramePosition = FramePosition.END
+    first_frame: int = 0  # номер, який гра дає першому кадру
+    allow_unnumbered: bool = False  # файл без номера – шар з одного кадру
+    use_folders: bool = False  # назва шару охоплює й папки: "Hero/Run/01.png" → "Hero/Run"
+    extensions: tuple[str, ...] = ("png",)
+
+
+DEFAULT_NAMING = FileNaming()
+
 
 @dataclass(frozen=True)
 class GameVersion:
-    """Папка зі спрайтами певної версії гри."""
+    """Папки певної версії гри та правила, за якими їх читати."""
 
     id: str
     name: str
     path: str
+    naming: FileNaming = DEFAULT_NAMING
+    alignment: Alignment = Alignment.BOTTOM
+    backgrounds_path: str = ""  # порожньо – не вказано
 
 
 @dataclass(frozen=True)
@@ -156,8 +253,9 @@ class Project:
     animations: Mapping[str, Animation] = field(default_factory=dict)  # за сталим id
     name_separator: str = DEFAULT_NAME_SEPARATOR  # з'єднує папки й назву в повну назву
     tag_groups: tuple[TagGroup, ...] = (TagGroup(),)  # порядок папок і теґів задає користувач
-    naming_rules: Mapping[str, str] = field(default_factory=dict)
+    naming_rules: Mapping[str, str] = field(default_factory=dict)  # підписи до частин назв шарів
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
+    styles: tuple[Style, ...] = ()
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -171,6 +269,9 @@ class Project:
 
     def version(self, version_id: str | None) -> GameVersion | None:
         return next((v for v in self.versions if v.id == version_id), None)
+
+    def style(self, style_id: str | None) -> Style | None:
+        return next((style for style in self.styles if style.id == style_id), None)
 
     def full_name(self, animation: Animation) -> str:
         """Назва разом з папками. Унікальна в проєкті; з неї складається ім'я файлу."""
@@ -197,12 +298,27 @@ class Project:
 
 
 @dataclass(frozen=True)
+class Trimming:
+    """Експорт мінімального розміру: без порожніх країв і, якщо виходить, квадратний."""
+
+    enabled: bool = False
+    # У скільки разів довша сторона може бути більшою, щоб доповнити картинку до квадрата.
+    # 1 – не доповнювати.
+    square_ratio: float = 1.5
+
+
+FULL_SIZE = Trimming()
+
+
+@dataclass(frozen=True)
 class Session:
     """Що зараз відкрито. Зберігається на диск, але не є частиною історії правок."""
 
     profile: str = DEFAULT_PROFILE
     version_id: str | None = None
     expanded: frozenset[Location] = frozenset()  # розгорнуті папки
+    trimming: Trimming = FULL_SIZE
+    export_scale: int = 1  # у стільки разів збільшуються сторони картинки під час збереження
 
 
 @dataclass(frozen=True)

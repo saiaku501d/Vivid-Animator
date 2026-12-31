@@ -26,6 +26,7 @@ from .dialogs.dictionary import DictionaryDialog
 from .dialogs.distribute import DistributeDialog
 from .dialogs.move import MoveDialog
 from .dialogs.sorting import SortingDialog
+from .dialogs.styles import StylesDialog
 from .dialogs.tags import TagsDialog
 from .helpers import ask_text, confirm, make_button, showing_edit_errors
 from .tag_filter import TagFilter
@@ -123,6 +124,7 @@ class AnimationsPanel(QWidget):
         layout.addWidget(
             make_button("↕️ Правила сортування шарів", self._edit_sorting, color="#9C27B0")
         )
+        layout.addWidget(make_button("🎨 Стилі", self._edit_styles, color="#009688"))
         layout.addWidget(QLabel("<hr>"))
         layout.addWidget(self._export_all)
         return group
@@ -213,6 +215,11 @@ class AnimationsPanel(QWidget):
             ("🔂 Дублювати", self._duplicate, isinstance(single, str)),
             ("🚚 Перенести…", self._move, any_selected),
             ("🏷️ Теґи…", self._assign_tags, bool(animations)),
+            (
+                "🖼️ Вставити фон",
+                self._paste_background,
+                bool(animations) and self._workspace.copied_background is not None,
+            ),
             (
                 "🚀 Експортувати вибране",
                 self._export_selected,
@@ -316,6 +323,10 @@ class AnimationsPanel(QWidget):
         workspace = self._workspace
         edit_tags(self, workspace, self._tree.selected_animations(workspace.project))
 
+    def _paste_background(self) -> None:
+        workspace = self._workspace
+        workspace.paste_background(self._tree.selected_animations(workspace.project))
+
     def _manage_tags(self) -> None:
         TagsDialog(self, self._workspace).exec()
 
@@ -352,17 +363,30 @@ class AnimationsPanel(QWidget):
         if dialog.exec():
             self._workspace.set_sorting_rules(dialog.rules())
 
+    def _edit_styles(self) -> None:
+        StylesDialog(self, self._workspace).exec()
+
     # --- Експорт ---
 
     def _start_export_all(self) -> None:
         project = self._workspace.project
         everything = project.animations_in(Location(self._workspace.session.profile))
-        self._exporter.start(project, everything, allow_still=False)
+        self._start_export(everything)
 
     def _export_selected(self) -> None:
         project = self._workspace.project
         selected = self._tree.selected_animations(project)
-        self._exporter.start(project, selected, allow_still=False)
+        self._start_export(selected)
+
+    def _start_export(self, animation_ids: list[str]) -> None:
+        workspace = self._workspace
+        self._exporter.start(
+            workspace.project,
+            animation_ids,
+            allow_still=False,
+            trimming=workspace.session.trimming,
+            scale=workspace.session.export_scale,
+        )
 
 
 def _where(folder: Location, prompt: str) -> str:

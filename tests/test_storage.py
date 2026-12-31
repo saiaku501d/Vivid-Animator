@@ -5,8 +5,12 @@ import pytest
 
 from vivid_animator.core.edits import with_all_folders
 from vivid_animator.core.model import (
+    Alignment,
     Animation,
+    Background,
     Document,
+    FileNaming,
+    FramePosition,
     GameVersion,
     Layer,
     LayerSettings,
@@ -14,7 +18,9 @@ from vivid_animator.core.model import (
     Project,
     Session,
     SpriteObject,
+    Style,
     TagGroup,
+    Trimming,
 )
 from vivid_animator.storage.migrations import SCHEMA_VERSION
 from vivid_animator.storage.repository import LoadError, ProjectRepository
@@ -22,7 +28,19 @@ from vivid_animator.storage.schema import encode
 
 DOCUMENT = Document(
     Project(
-        versions=(GameVersion("v1", "Гра", "C:/гра"),),
+        versions=(
+            GameVersion("v1", "Гра", "C:/гра"),
+            GameVersion(
+                "v2",
+                "Інша гра",
+                "D:/гра",
+                backgrounds_path="D:/фони",
+                naming=FileNaming(
+                    "- ", True, FramePosition.ANYWHERE, 1, True, True, ("webp", "tga")
+                ),
+                alignment=Alignment.CENTER,
+            ),
+        ),
         profiles=("Дефолтний", "Інший"),
         folders=frozenset(
             {
@@ -43,16 +61,26 @@ DOCUMENT = Document(
                         "o",
                         "o*",
                         settings=LayerSettings(opacity=50),
-                        layers=(Layer("o_B", "o_B", overrides={"offset_x": 3}),),
+                        layers=(Layer("o_B", "o_B", overrides={"offset_x": 3}, style_id="s1"),),
+                        style_id="s1",
                     ),
+                ),
+                background=Background(
+                    False,
+                    "#112233",
+                    80,
+                    5,
+                    -5,
+                    (SpriteObject("f", "f", layers=(Layer("f", "f"),)),),
                 ),
             )
         },
         name_separator="_",
         tag_groups=(TagGroup("Люди", ("Герой", "Аой")), TagGroup("", ("Ніде не вжитий",))),
         naming_rules={"_J": "куртка"},
+        styles=(Style("s1", "Тіні", {"opacity": 60, "mirrored": False}, ("_S", "_shadow")),),
     ),
-    Session("Інший", "v1", frozenset({Location("Інший", ("А",))})),
+    Session("Інший", "v1", frozenset({Location("Інший", ("А",))}), Trimming(True, 2.0), 4),
 )
 
 OLD_SETTINGS = {
@@ -290,3 +318,68 @@ def test_backups_are_spaced_out_and_rotated(tmp_path):
     ProjectRepository(tmp_path, backup_interval=timedelta(0), max_backups=3).save(DOCUMENT)
     assert len(spaced.backups()) == 3
     assert foreign.exists()
+
+
+def test_fifth_format_is_upgraded(repository):
+    """Формат, у якому правила назв файлів були однакові для всіх ігор."""
+    raw = encode(Document(Project(versions=(GameVersion("v1", "Гра", "/g"),))))
+    del raw["versions"][0]["naming"], raw["versions"][0]["alignment"]
+    write(repository, {**raw, "schema_version": 5})
+    assert repository.load().project.versions == (GameVersion("v1", "Гра", "/g"),)
+
+
+def test_sixth_format_is_upgraded(repository):
+    """Формат, що був до експорту мінімального розміру."""
+    raw = encode(Document())
+    del raw["session"]["trimming"]
+    write(repository, {**raw, "schema_version": 6})
+    assert repository.load() == Document()
+
+
+def test_seventh_format_is_upgraded(repository):
+    """Формат, що був до фонів."""
+    document = Document(
+        Project(versions=(GameVersion("v1", "Гра", "/g"),), animations={"a": Animation("a")})
+    )
+    raw = encode(document)
+    del raw["versions"][0]["backgrounds_path"]
+    del raw["animations"]["a"]["background"]
+    write(repository, {**raw, "schema_version": 7})
+    loaded = repository.load().project
+    assert (loaded.versions, loaded.animations) == (
+        document.project.versions,
+        document.project.animations,
+    )
+
+
+def test_eighth_format_is_upgraded(repository):
+    """Формат, що був до стилів шарів."""
+    objects = (SpriteObject("o", "o", layers=(Layer("o_B", "o_B", overrides={"opacity": 5}),)),)
+    animation = Animation("a", objects=objects, background=Background(objects=objects))
+    document = Document(Project(animations={"a": animation}))
+    raw = encode(document)
+    del raw["styles"]
+    for owner in (raw["animations"]["a"], raw["animations"]["a"]["background"]):
+        del owner["objects"][0]["layers"][0]["style_id"]
+    write(repository, {**raw, "schema_version": 8})
+    assert repository.load() == document
+
+
+def test_ninth_format_is_upgraded(repository):
+    """Формат, що був до збільшення під час експорту."""
+    raw = encode(Document())
+    del raw["session"]["export_scale"]
+    write(repository, {**raw, "schema_version": 9})
+    assert repository.load() == Document()
+
+
+def test_tenth_format_is_upgraded(repository):
+    """Формат, що був до стилів об'єктів."""
+    objects = (SpriteObject("o", "o", layers=(Layer("o_B", "o_B", style_id="s"),)),)
+    animation = Animation("a", objects=objects, background=Background(objects=objects))
+    document = Document(Project(animations={"a": animation}))
+    raw = encode(document)
+    for owner in (raw["animations"]["a"], raw["animations"]["a"]["background"]):
+        del owner["objects"][0]["style_id"]
+    write(repository, {**raw, "schema_version": 10})
+    assert repository.load() == document

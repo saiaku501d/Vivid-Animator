@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 11
 
 
 class UnsupportedSchemaError(Exception):
@@ -177,4 +178,92 @@ def _from_4_to_5(old: Raw) -> Raw:
     }
 
 
-_MIGRATIONS = {1: _from_1_to_2, 2: _from_2_to_3, 3: _from_3_to_4, 4: _from_4_to_5}
+def _from_5_to_6(old: Raw) -> Raw:
+    """Правила назв файлів і вирівнювання стають налаштуваннями версії гри."""
+    rules = {
+        "naming": {
+            "separators": "_",
+            "split_camel_case": False,
+            "frame_position": "end",
+            "first_frame": 0,
+            "allow_unnumbered": False,
+            "use_folders": False,
+            "extensions": ["png"],
+        },
+        "alignment": "bottom",
+    }
+    return {
+        **old,
+        "schema_version": 6,
+        "versions": [{**version, **rules} for version in old["versions"]],
+    }
+
+
+def _from_6_to_7(old: Raw) -> Raw:
+    """З'являється експорт мінімального розміру."""
+    trimming = {"enabled": False, "square_ratio": 1.5}
+    return {**old, "schema_version": 7, "session": {**old["session"], "trimming": trimming}}
+
+
+def _from_7_to_8(old: Raw) -> Raw:
+    """З'являються фони."""
+    background = {
+        "enabled": True, "color": "", "scale": 100, "offset_x": 0, "offset_y": 0, "objects": [],
+    }  # fmt: skip
+    return {
+        **old,
+        "schema_version": 8,
+        "versions": [{**version, "backgrounds_path": ""} for version in old["versions"]],
+        "animations": {
+            id: {**anim, "background": background} for id, anim in old["animations"].items()
+        },
+    }
+
+
+def _from_8_to_9(old: Raw) -> Raw:
+    """З'являються стилі шарів."""
+
+    def convert(obj: Raw) -> Raw:
+        return {**obj, "layers": [{**layer, "style_id": None} for layer in obj["layers"]]}
+
+    return {**_convert_objects(old, convert), "schema_version": 9, "styles": []}
+
+
+def _from_9_to_10(old: Raw) -> Raw:
+    """З'являється збільшення під час експорту."""
+    return {**old, "schema_version": 10, "session": {**old["session"], "export_scale": 1}}
+
+
+def _from_10_to_11(old: Raw) -> Raw:
+    """З'являються стилі об'єктів."""
+    converted = _convert_objects(old, lambda obj: {**obj, "style_id": None})
+    return {**converted, "schema_version": 11}
+
+
+def _convert_objects(old: Raw, convert: Callable[[Raw], Raw]) -> Raw:
+    """Перетворює об'єкти всіх анімацій та їхніх фонів (фони є з формату 8)."""
+
+    def convert_animation(animation: Raw) -> Raw:
+        background = animation["background"]
+        return {
+            **animation,
+            "objects": [convert(obj) for obj in animation["objects"]],
+            "background": {**background, "objects": [convert(o) for o in background["objects"]]},
+        }
+
+    animations = {id: convert_animation(anim) for id, anim in old["animations"].items()}
+    return {**old, "animations": animations}
+
+
+_MIGRATIONS = {
+    1: _from_1_to_2,
+    2: _from_2_to_3,
+    3: _from_3_to_4,
+    4: _from_4_to_5,
+    5: _from_5_to_6,
+    6: _from_6_to_7,
+    7: _from_7_to_8,
+    8: _from_8_to_9,
+    9: _from_9_to_10,
+    10: _from_10_to_11,
+}

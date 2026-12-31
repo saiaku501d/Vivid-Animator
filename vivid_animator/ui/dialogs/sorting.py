@@ -25,7 +25,7 @@ class SortingDialog(QDialog):
     def __init__(self, parent: QWidget, rules: Sequence[SortingRule]):
         super().__init__(parent)
         self.setWindowTitle("Правила автоматичного сортування")
-        self.resize(380, 450)
+        self.resize(400, 500)
 
         self._list = QListWidget()
         self._list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -42,6 +42,8 @@ class SortingDialog(QDialog):
         layout.addWidget(
             QLabel(
                 "Додайте суфікси та розташуйте їх від заднього плану до переднього.\n\n"
+                "Суфікс – це кінець назви або текст перед розділювачем чи цифрою.\n"
+                "Розділювачі задано в «⚙️ Назви файлів» версії гри.\n\n"
                 "Знята галочка означає, що знайдені шари з цим суфіксом\n"
                 "будуть вимкнені за замовчуванням.\n\n"
                 f"Тег {BASE_RULE} визначає місце для файлів без суфіксів."

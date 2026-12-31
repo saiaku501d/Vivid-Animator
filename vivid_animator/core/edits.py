@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -9,16 +10,20 @@ from typing import Any
 
 from .model import (
     OBJECT_COLORS,
+    SETTING_NAMES,
+    Alignment,
     Animation,
+    Background,
+    FileNaming,
     GameVersion,
     Layer,
-    LayerSettings,
     Location,
     Project,
     SortingRule,
     SpriteObject,
     TagGroup,
 )
+from .naming import parser
 
 Objects = tuple[SpriteObject, ...]
 
@@ -35,12 +40,12 @@ def new_id() -> str:
 
 
 def add_animation(project: Project, animation_id: str, animation: Animation) -> Project:
-    animation = replace(animation, name=_required(animation.name))
+    animation = replace(animation, name=required_name(animation.name))
     return _checked(replace(project, animations={**project.animations, animation_id: animation}))
 
 
 def rename_animation(project: Project, animation_id: str, name: str) -> Project:
-    return _checked(update_animation(project, animation_id, name=_required(name)))
+    return _checked(update_animation(project, animation_id, name=required_name(name)))
 
 
 def update_animation(project: Project, animation_id: str, **changes: Any) -> Project:
@@ -49,6 +54,11 @@ def update_animation(project: Project, animation_id: str, **changes: Any) -> Pro
     if animation.target_frame > last_frame:
         animation = replace(animation, target_frame=last_frame)
     return replace(project, animations={**project.animations, animation_id: animation})
+
+
+def set_background(project: Project, ids: Iterable[str], background: Background) -> Project:
+    changed = {id: replace(project.animations[id], background=background) for id in ids}
+    return replace(project, animations={**project.animations, **changed})
 
 
 # --- Папки ---
@@ -83,7 +93,7 @@ class Items:
 
 
 def add_folder(project: Project, folder: Location) -> Project:
-    folder = folder.parent.child(_required(folder.name))
+    folder = folder.parent.child(required_name(folder.name))
     if folder in project.folders:
         raise EditError(f"Папка «{folder.name}» тут уже є.")
     return _checked(replace(project, folders=project.folders | {folder}))
@@ -91,7 +101,7 @@ def add_folder(project: Project, folder: Location) -> Project:
 
 def rename_folder(project: Project, folder: Location, name: str) -> Project:
     """Перейменовує папку разом з її головною анімацією (див. `Animation.is_main`)."""
-    renamed = folder.parent.child(_required(name))
+    renamed = folder.parent.child(required_name(name))
     if renamed == folder:
         return project
     if renamed in project.folders:
@@ -245,7 +255,7 @@ def _without_manual_tags(project: Project, tags: Collection[str]) -> Project:
 
 
 def _new_tag(project: Project, tag: str, instead_of: str | None = None) -> str:
-    tag = _required(tag)
+    tag = required_name(tag)
     taken = {known.casefold() for known in project.tags if known != instead_of}
     if tag.casefold() in taken:
         raise EditError(f"Теґ «{tag}» уже є.")
@@ -305,7 +315,7 @@ def _map_tag_groups(project: Project, tags_of: Callable[[TagGroup], Iterable[str
 
 
 def _new_tag_group(project: Project, name: str, instead_of: str | None = None) -> str:
-    name = _required(name)
+    name = required_name(name)
     taken = {g.name.casefold() for g in project.tag_groups if g.name != instead_of}
     if name.casefold() in taken:
         raise EditError(f"Папка теґів «{name}» уже є.")
@@ -348,7 +358,7 @@ def with_all_folders(project: Project) -> Project:
     return replace(project, folders=folders)
 
 
-def _required(name: str) -> str:
+def required_name(name: str) -> str:
     name = name.strip()
     if not name:
         raise EditError("Назва не може бути порожньою.")
@@ -379,7 +389,7 @@ def delete_profile(project: Project, name: str) -> Project:
 
 
 def _new_profile_name(project: Project, name: str) -> str:
-    name = _required(name)
+    name = required_name(name)
     if name in project.profiles:
         raise EditError("Такий профіль вже існує!")
     return name
@@ -388,18 +398,32 @@ def _new_profile_name(project: Project, name: str) -> str:
 # --- Версії гри ---
 
 
-def new_version(name: str, path: str) -> GameVersion:
-    return GameVersion(new_id(), name, path)
+def new_version(
+    name: str, path: str, like: GameVersion | None = None, *, backgrounds_path: str = ""
+) -> GameVersion:
+    """Нова версія з правилами `like`: здебільшого це та сама гра."""
+    version = GameVersion(new_id(), name, path, backgrounds_path=backgrounds_path)
+    return replace(version, naming=like.naming, alignment=like.alignment) if like else version
 
 
 def add_version(project: Project, version: GameVersion) -> Project:
     return replace(project, versions=(*project.versions, version))
 
 
-def update_version(project: Project, version_id: str, name: str, path: str) -> Project:
-    updated = GameVersion(version_id, name, path)
+def update_version(project: Project, version_id: str, **changes: Any) -> Project:
+    return _update_versions(project, {version_id}, **changes)
+
+
+def set_version_rules(
+    project: Project, version_ids: Collection[str], naming: FileNaming, alignment: Alignment
+) -> Project:
+    return _update_versions(project, version_ids, naming=naming, alignment=alignment)
+
+
+def _update_versions(project: Project, ids: Collection[str], **changes: Any) -> Project:
     return replace(
-        project, versions=tuple(updated if v.id == version_id else v for v in project.versions)
+        project,
+        versions=tuple(replace(v, **changes) if v.id in ids else v for v in project.versions),
     )
 
 
@@ -443,19 +467,31 @@ def add_object(objects: Objects, new: SpriteObject) -> Objects:
     return (*objects, replace(new, color=color))
 
 
+def add_background_files(objects: Objects, files: Iterable[str], naming: FileNaming) -> Objects:
+    """Кожен файл стає окремим об'єктом. `files` – шляхи відносно папки фонів."""
+    for file in files:
+        parsed = parser(naming).parse(file) if parser(naming).accepts(file) else None
+        if parsed is None:
+            raise EditError(f"«{file}» – не зображення або тип, який програма не читає.")
+        key = parsed[0]
+        # Шаблон описує лише цей файл, тож пошук за шаблонами не додасть схожих.
+        new = SpriteObject(name=key.rpartition("/")[2], pattern=glob.escape(file))
+        *objects, added = add_object(tuple(objects), new)
+        objects = (*objects, replace(added, layers=(Layer(key, key, added.color),)))
+    return objects
+
+
 def replace_object(objects: Objects, index: int, new: SpriteObject) -> Objects:
     return (*objects[:index], new, *objects[index + 1 :])
 
 
 def set_node_enabled(objects: Objects, path: NodePath, enabled: bool) -> Objects:
-    if path.layer is None:
-        return replace_object(objects, path.object, replace(objects[path.object], enabled=enabled))
-    return _update_layer(objects, path, lambda layer: replace(layer, enabled=enabled))
+    return update_node(objects, path, lambda node: replace(node, enabled=enabled))
 
 
 def clear_overrides(objects: Objects, path: NodePath) -> Objects:
     """Скидає власні налаштування шару: далі він повністю успадковує об'єкт."""
-    return _update_layer(objects, path, lambda layer: replace(layer, overrides={}))
+    return update_node(objects, path, lambda layer: replace(layer, overrides={}))
 
 
 def remove_node(objects: Objects, path: NodePath) -> Objects:
@@ -472,20 +508,33 @@ def move_object(objects: Objects, source: int, target: int) -> Objects:
 
 
 def move_layer(objects: Objects, source: NodePath, target_object: int, position: int) -> Objects:
-    """Переносить шар у `target_object` перед шаром, що стояв на місці `position`."""
+    """Переносить шар у `target_object` перед шаром, що стояв на місці `position`.
+
+    Вигляд шару не змінюється: успадковане від старого об'єкта, що в новому інше,
+    стає власним.
+    """
     if target_object == source.object and source.layer < position:
         position -= 1
+    old_settings = objects[source.object].settings
     objects, layer = _take_layer(objects, source)
     target = objects[target_object]
+    settings = layer.effective_settings(old_settings)
+    own = {
+        name: value
+        for name in SETTING_NAMES
+        if (value := getattr(settings, name)) != getattr(target.settings, name)
+        or name in layer.overrides
+    }
+    if own != layer.overrides:
+        layer = replace(layer, overrides=own)
     layers = (*target.layers[:position], layer, *target.layers[position:])
     return replace_object(objects, target_object, replace(target, layers=layers))
 
 
 def detach_layer(objects: Objects, source: NodePath, target: int) -> Objects:
     """Робить із шару окремий об'єкт. Вигляд шару при цьому не змінюється."""
-    settings: LayerSettings = _layer(objects, source).effective_settings(
-        objects[source.object].settings
-    )
+    owner = objects[source.object]
+    settings = _layer(objects, source).effective_settings(owner.settings)
     objects, layer = _take_layer(objects, source)
     detached = SpriteObject(
         name=f"[Окремий шар] {layer.name}",
@@ -494,6 +543,8 @@ def detach_layer(objects: Objects, source: NodePath, target: int) -> Objects:
         allow_duplicates=True,
         settings=settings,
         layers=(replace(layer, overrides={}),),
+        # З іншими налаштуваннями новий об'єкт одразу розходився б зі стилем старого.
+        style_id=owner.style_id if settings == owner.settings else None,
     )
     return (*objects[:target], detached, *objects[target:])
 
@@ -502,8 +553,11 @@ def _layer(objects: Objects, path: NodePath) -> Layer:
     return objects[path.object].layers[path.layer]
 
 
-def _update_layer(objects: Objects, path: NodePath, update: Callable[[Layer], Layer]) -> Objects:
+def update_node(objects: Objects, path: NodePath, update: Callable[[Any], Any]) -> Objects:
+    """Замінює об'єкт або шар на те, що поверне для нього `update`."""
     obj = objects[path.object]
+    if path.layer is None:
+        return replace_object(objects, path.object, update(obj))
     layers = tuple(update(lyr) if i == path.layer else lyr for i, lyr in enumerate(obj.layers))
     return replace_object(objects, path.object, replace(obj, layers=layers))
 

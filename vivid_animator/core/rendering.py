@@ -1,4 +1,4 @@
-"""Склейка шарів у готові кадри. Єдина реалізація для прев'ю та експорту."""
+"""Склейка шарів одного каталогу в кадри. Фон під них підкладає `scene.py`."""
 
 from __future__ import annotations
 
@@ -10,13 +10,26 @@ from pathlib import Path
 from PIL import Image
 
 from .catalog import SpriteCatalog
+from .model import Alignment
 from .timeline import RenderLayer, source_file
 
 Size = tuple[int, int]
 _HIGHLIGHT_COLOR = (255, 50, 50)
 _HIGHLIGHT_STRENGTH = 0.6
+# Частка вільного місця ліворуч і вгорі, у половинах: 0 – край, 1 – центр, 2 – інший край.
+FREE_SPACE = {
+    Alignment.TOP_LEFT: (0, 0),
+    Alignment.TOP: (1, 0),
+    Alignment.TOP_RIGHT: (2, 0),
+    Alignment.LEFT: (0, 1),
+    Alignment.CENTER: (1, 1),
+    Alignment.RIGHT: (2, 1),
+    Alignment.BOTTOM_LEFT: (0, 2),
+    Alignment.BOTTOM: (1, 2),
+    Alignment.BOTTOM_RIGHT: (2, 2),
+}
 # Pillow повідомляє про пошкоджені файли різними типами винятків.
-_READ_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
+READ_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
 
 
 class Cancelled(Exception):
@@ -74,16 +87,18 @@ def render_frames(
     catalog: SpriteCatalog,
     cache: ImageCache,
     *,
+    alignment: Alignment = Alignment.BOTTOM,
     highlight_key: str | None = None,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
 ) -> list[Image.Image | None]:
     """Малює кадри `frames`. Кадр, на якому нічого не видно, повертається як None.
 
-    Полотно спільне для всіх кадрів і вміщує найбільший шар. Шари вирівнюються
-    по центру нижнього краю, а зміщення відраховується від цього положення.
+    Полотно спільне для всіх кадрів і вміщує найбільший шар. Шари
+    розміщуються за `alignment`, а зміщення відраховується від цього положення.
     """
     broken: set[Path] = set()
+    left, top = FREE_SPACE[alignment]
 
     def report_broken(path: Path, error: Exception) -> None:
         if path not in broken:
@@ -100,7 +115,7 @@ def render_frames(
                 continue
             try:
                 layer_width, layer_height = cache.size(path)
-            except _READ_ERRORS as error:
+            except READ_ERRORS as error:
                 report_broken(path, error)
                 continue
             width, height = max(width, layer_width), max(height, layer_height)
@@ -119,20 +134,21 @@ def render_frames(
                 continue
             try:
                 image = cache.load(path)
-            except _READ_ERRORS as error:
+            except READ_ERRORS as error:
                 report_broken(path, error)
                 continue
             if canvas is None:
                 canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-            image = _prepare(image, layer, highlighted=layer.key == highlight_key)
-            x = (width - image.width) // 2 + layer.settings.offset_x
-            y = height - image.height + layer.settings.offset_y
+            image = prepare(image, layer, highlighted=layer.key == highlight_key)
+            x = (width - image.width) * left // 2 + layer.settings.offset_x
+            y = (height - image.height) * top // 2 + layer.settings.offset_y
             _composite(canvas, image, x, y)
         result.append(canvas)
     return result
 
 
-def _prepare(image: Image.Image, layer: RenderLayer, *, highlighted: bool) -> Image.Image:
+def prepare(image: Image.Image, layer: RenderLayer, *, highlighted: bool) -> Image.Image:
+    """Застосовує налаштування шару, крім зміщення. Саме `image` не змінюється."""
     opacity = layer.settings.opacity
     if opacity < 100:
         alpha = image.getchannel("A").point(lambda value: int(value * (opacity / 100.0)))

@@ -9,8 +9,12 @@ from typing import Any
 from ..core.edits import with_all_folders
 from ..core.model import (
     SETTING_NAMES,
+    Alignment,
     Animation,
+    Background,
     Document,
+    FileNaming,
+    FramePosition,
     GameVersion,
     Layer,
     LayerSettings,
@@ -19,7 +23,9 @@ from ..core.model import (
     Session,
     SortingRule,
     SpriteObject,
+    Style,
     TagGroup,
+    Trimming,
 )
 from .migrations import SCHEMA_VERSION
 
@@ -34,6 +40,7 @@ def encode(document: Document) -> Raw:
         "profiles": list(project.profiles),
         "naming_rules": dict(project.naming_rules),
         "sorting_rules": [asdict(rule) for rule in project.sorting_rules],
+        "styles": [asdict(style) for style in project.styles],
         "name_separator": project.name_separator,
         "folders": _encode_locations(project.folders),
         "tag_groups": [asdict(group) for group in project.tag_groups],
@@ -49,7 +56,7 @@ def encode(document: Document) -> Raw:
 
 
 def decode(raw: Raw) -> Document:
-    versions = tuple(GameVersion(**version) for version in raw["versions"])
+    versions = tuple(_version(version) for version in raw["versions"])
     profiles = tuple(raw["profiles"])
     if not profiles:
         raise ValueError("у базі немає жодного профілю")
@@ -71,12 +78,34 @@ def decode(raw: Raw) -> Document:
         tag_groups=_tag_groups(raw["tag_groups"], animations.values()),
         naming_rules=dict(raw["naming_rules"]),
         sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
+        styles=tuple(_style(style) for style in raw["styles"]),
     )
     return Document(
         project=with_all_folders(project),
         session=Session(
-            profile, version_id, frozenset(_location(folder) for folder in session["expanded"])
+            profile,
+            version_id,
+            frozenset(_location(folder) for folder in session["expanded"]),
+            Trimming(**session["trimming"]),
+            session["export_scale"],
         ),
+    )
+
+
+def _version(raw: Raw) -> GameVersion:
+    naming = raw["naming"]
+    return GameVersion(
+        **{
+            **raw,
+            "naming": FileNaming(
+                **{
+                    **naming,
+                    "frame_position": FramePosition(naming["frame_position"]),
+                    "extensions": tuple(naming["extensions"]),
+                }
+            ),
+            "alignment": Alignment(raw["alignment"]),
+        }
     )
 
 
@@ -104,9 +133,16 @@ def _animation(raw: Raw) -> Animation:
             **raw,
             "location": _location(raw["location"]),
             "tags": frozenset(raw["tags"]),
-            "objects": tuple(_object(obj) for obj in raw["objects"]),
+            "objects": _objects(raw["objects"]),
+            "background": Background(
+                **{**raw["background"], "objects": _objects(raw["background"]["objects"])}
+            ),
         }
     )
+
+
+def _objects(raw: list[Raw]) -> tuple[SpriteObject, ...]:
+    return tuple(_object(obj) for obj in raw)
 
 
 def _object(raw: Raw) -> SpriteObject:
@@ -120,7 +156,16 @@ def _object(raw: Raw) -> SpriteObject:
 
 
 def _layer(raw: Raw) -> Layer:
-    unknown = set(raw["overrides"]) - set(SETTING_NAMES)
+    _check_settings(raw["overrides"])
+    return Layer(**raw)
+
+
+def _style(raw: Raw) -> Style:
+    _check_settings(raw["settings"])
+    return Style(**{**raw, "suffixes": tuple(raw["suffixes"])})
+
+
+def _check_settings(settings: Raw) -> None:
+    unknown = set(settings) - set(SETTING_NAMES)
     if unknown:
         raise ValueError(f"невідомі налаштування шару: {', '.join(sorted(unknown))}")
-    return Layer(**raw)

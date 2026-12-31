@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..core.timeline import visible_layers
+from ..core.scene import scene_of
 from ..services.preview import PreviewRequest, PreviewService
 from ..services.workspace import Workspace
 from .fullscreen import FullscreenPreview
@@ -18,11 +18,15 @@ _PREVIEW_SIZE = 350
 
 
 class PreviewPanel(QWidget):
+    # Розмір намальованих кадрів без збільшення (None – показати нічого) та їхня кількість.
+    frames_changed = pyqtSignal(object, int)
+
     def __init__(self, workspace: Workspace, preview: PreviewService):
         super().__init__()
         self._workspace = workspace
         self._preview = preview
         self._selected_key: str | None = None
+        self._selected_in_background = False
         self._shown_animation: str | None = None
         self._frames: list[QPixmap | None] = []
         self._frame_numbers: Sequence[int] = ()
@@ -59,8 +63,9 @@ class PreviewPanel(QWidget):
         workspace.changed.connect(self.refresh)
         preview.ready.connect(self._on_ready)
 
-    def set_selected_layer(self, key: str | None) -> None:
+    def set_selected_layer(self, key: str | None, in_background: bool) -> None:
         self._selected_key = key
+        self._selected_in_background = in_background
         self.refresh()
 
     def refresh(self) -> None:
@@ -80,12 +85,18 @@ class PreviewPanel(QWidget):
         self._preview.request(
             PreviewRequest(
                 animation_id=workspace.animation_id,
-                layers=visible_layers(animation),
+                scene=scene_of(
+                    animation,
+                    catalog,
+                    workspace.backgrounds,
+                    alignment=workspace.version.alignment,
+                    trimming=workspace.session.trimming,
+                ),
                 frames=(animation.target_frame,)
                 if animation.single_frame
                 else range(animation.frames_count),
-                catalog=catalog,
                 highlight_key=self._selected_key if self._highlight.isChecked() else None,
+                highlight_background=self._selected_in_background,
             )
         )
 
@@ -98,6 +109,7 @@ class PreviewPanel(QWidget):
         self._counter.clear()
         self._picture.setText(text)
         self._open_fullscreen.setEnabled(False)
+        self.frames_changed.emit(None, 0)
 
     def _on_ready(self, request: PreviewRequest, images: list[QImage | None]) -> None:
         self._frames = [QPixmap.fromImage(image) if image else None for image in images]
@@ -115,6 +127,8 @@ class PreviewPanel(QWidget):
         else:
             self._counter.clear()
             self._picture.setText("Порожньо або кадри приховані.")
+        size = next((pixmap.size() for pixmap in self._frames if pixmap), None)
+        self.frames_changed.emit(size, len(self._frames))
 
     def _show_next(self) -> None:
         self._index = (self._index + 1) % len(self._frames)

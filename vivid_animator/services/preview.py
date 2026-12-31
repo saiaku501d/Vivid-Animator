@@ -10,9 +10,8 @@ from PIL import Image
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
 
-from ..core.catalog import SpriteCatalog
-from ..core.rendering import Cancelled, ImageCache, render_frames
-from ..core.timeline import RenderLayer
+from ..core.rendering import Cancelled, ImageCache
+from ..core.scene import Scene, render_scene
 from .background import BackgroundRunner
 
 _DEBOUNCE_MS = 30
@@ -23,10 +22,10 @@ class PreviewRequest:
     """Усе, від чого залежить картинка. Рівні запити дають однаковий результат."""
 
     animation_id: str
-    layers: tuple[RenderLayer, ...]
+    scene: Scene
     frames: Sequence[int]
-    catalog: SpriteCatalog
     highlight_key: str | None = None
+    highlight_background: bool = False
 
 
 class PreviewService(QObject):
@@ -65,12 +64,12 @@ class PreviewService(QObject):
         warnings: list[str] = []
 
         def work() -> list[QImage | None]:
-            images = render_frames(
-                request.layers,
+            images = render_scene(
+                request.scene,
                 request.frames,
-                request.catalog,
                 self._cache,
                 highlight_key=request.highlight_key,
+                highlight_background=request.highlight_background,
                 is_cancelled=cancel.is_set,
                 on_warning=warnings.append,
             )
