@@ -1602,9 +1602,12 @@ def test_style_is_chosen_in_menu_and_deviation_is_shown_and_fixed(app):
     assert style_values(app) == [45, 100]
     choose(tree.menu_entries(NodePath(0)), "Стиль усіх шарів", "Тіні")
     assert style_values(app) == [45, 45]
+    own_settings(workspace, NodePath(0, 1), opacity=10)
     choose(tree.menu_entries(NodePath(0)), "Стиль усіх шарів", "Без стилю")
-    assert style_values(app) == [45, 45]
+    assert style_values(app) == [100, 10]  # від об'єкта та змінене вручну
     assert linked(workspace) == []
+    workspace.undo()
+    assert style_values(app) == [45, 10]
 
 
 def test_styles_of_background_layers(app):
@@ -1645,6 +1648,18 @@ def test_style_in_layer_settings(app, layer_dialog):
     app.click("Редагувати")
     layer = workspace.animation.objects[0].layers[0]
     assert layer.overrides == {"opacity": 60, "mirrored": True}
+
+    def remove_style(form):
+        form._fields["opacity"].editor.setValue(50)
+        layer_dialog.dialog._styles.setCurrentIndex(0)
+        layer_dialog.dialog._styles.activated.emit(0)
+        assert form._fields["mirrored"].value() is False
+        assert layer_dialog.dialog._warning.isHidden()
+
+    layer_dialog.edit = remove_style
+    app.click("Редагувати")
+    layer = workspace.animation.objects[0].layers[0]
+    assert (layer.style_id, layer.overrides) == (None, {"opacity": 50})
 
 
 def test_found_layers_get_style_by_suffix(app, game):

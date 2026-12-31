@@ -141,23 +141,36 @@ def restore_styles(project: Project, refs: Iterable[LayerRef]) -> Project:
     )
 
 
-def apply_style(objects: Objects, path: NodePath, style: Style | None) -> Objects:
-    """Пов'язує зі стилем шар або всі шари об'єкта й одразу надає їм його значень.
-
-    None – від'єднує від стилю, вигляд не змінюється.
-    """
+def apply_style(
+    objects: Objects, path: NodePath, style_id: str | None, styles: Iterable[Style]
+) -> Objects:
+    """Замінює стиль шару або всіх шарів об'єкта. None – знімає стиль."""
+    known = {style.id: style for style in styles}
     layers = range(len(objects[path.object].layers)) if path.layer is None else [path.layer]
     for index in layers:
         objects = update_layer(
-            objects, NodePath(path.object, index), lambda layer: with_style(layer, style)
+            objects,
+            NodePath(path.object, index),
+            lambda layer: with_style(layer, known.get(style_id), known.get(layer.style_id)),
         )
     return objects
 
 
-def with_style(layer: Layer, style: Style | None) -> Layer:
+def with_style(layer: Layer, style: Style | None, previous: Style | None = None) -> Layer:
+    """Надає шару стиль і його значення. None – лишає без стилю.
+
+    Значення попереднього стилю `previous` зникають, і шар знову успадковує їх від
+    об'єкта. Ті, що після надання стилю змінили вручну, лишаються.
+    """
+    given = previous.settings if previous else {}
+    overrides = {
+        name: value
+        for name, value in layer.overrides.items()
+        if name not in given or given[name] != value
+    }
     if style is None:
-        return replace(layer, style_id=None)
-    return replace(layer, style_id=style.id, overrides={**layer.overrides, **style.settings})
+        return replace(layer, style_id=None, overrides=overrides)
+    return replace(layer, style_id=style.id, overrides={**overrides, **style.settings})
 
 
 def _update_layers(

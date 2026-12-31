@@ -495,11 +495,10 @@ class Workspace(QObject):
     def apply_style(
         self, path: NodePath, style_id: str | None, *, background: bool = False
     ) -> None:
-        """Надає стиль шару або всім шарам об'єкта. None – від'єднує від стилю."""
-        style = self._project.style(style_id)
+        """Замінює стиль шару або всіх шарів об'єкта. None – знімає стиль."""
         self._edit_objects(
             "Стиль шару" if path.layer is not None else "Стиль шарів",
-            lambda objects: styles.apply_style(objects, path, style),
+            lambda objects: styles.apply_style(objects, path, style_id, self._project.styles),
             background,
         )
 

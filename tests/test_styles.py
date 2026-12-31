@@ -1,5 +1,7 @@
 """Стилі шарів: порівняння, пошук за суфіксом і правки."""
 
+from dataclasses import replace
+
 import pytest
 
 from vivid_animator.core import edits, styles
@@ -85,7 +87,7 @@ def test_style_survives_moving_and_detaching():
     objects = (obj(layer("a")), obj(opacity=5))
     (deviation,) = styles.deviations(objects[0].layers[0], objects[0], SHADOW)
     assert deviation == "opacity"
-    objects = styles.apply_style(objects, NodePath(0), SHADOW)
+    objects = styles.apply_style(objects, NodePath(0), "s", (SHADOW,))
     for after in (
         edits.move_layer(objects, NodePath(0, 0), 1, 0),
         edits.detach_layer(objects, NodePath(0, 0), 1),
@@ -93,6 +95,30 @@ def test_style_survives_moving_and_detaching():
         owner = after[1]
         assert owner.layers[0].style_id == "s"
         assert styles.deviations(owner.layers[0], owner, SHADOW) == {}
+
+
+def test_removed_style_takes_its_values_away_but_not_manual_ones():
+    moved = Style("m", "Зсунуті", {"offset_x": 5})
+    known = (SHADOW, moved)
+    styled = layer("a", style_id=None, opacity=80, offset_y=7)
+    objects = styles.apply_style((obj(styled, opacity=30),), NodePath(0, 0), "s", known)
+    assert objects[0].layers[0].overrides == {"opacity": 60, "mirrored": False, "offset_y": 7}
+
+    def after(objects, style_id):
+        changed = styles.apply_style(objects, NodePath(0), style_id, known)[0].layers[0]
+        assert changed.style_id == style_id
+        return changed.overrides
+
+    # Прозорість знову від об'єкта (30), а не та, що була власною до стилю (80).
+    assert after(objects, None) == {"offset_y": 7}
+    assert after(objects, "m") == {"offset_x": 5, "offset_y": 7}
+    assert after(objects, "s") == objects[0].layers[0].overrides
+
+    manual = edits.update_layer(
+        objects, NodePath(0, 0), lambda la: replace(la, overrides={**la.overrides, "opacity": 45})
+    )
+    assert after(manual, None) == {"opacity": 45, "offset_y": 7}
+    assert after(manual, "m") == {"opacity": 45, "offset_x": 5, "offset_y": 7}
 
 
 def test_most_exact_suffix_wins():

@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core.model import Layer, SpriteObject, Style
-from ...core.styles import deviations
+from ...core.styles import deviations, with_style
 from ..helpers import dialog_buttons, make_button
 from ..setting_text import describe_deviations, describe_settings
 from .settings_form import SettingsForm
@@ -37,6 +37,7 @@ class LayerDialog(QDialog):
         self.setMinimumWidth(420)
         self._layer = layer
         self._owner = owner
+        self._style = next((style for style in styles if style.id == layer.style_id), None)
         self._form = SettingsForm(
             layer.effective_settings(owner.settings),
             background=background,
@@ -63,7 +64,10 @@ class LayerDialog(QDialog):
             if style.id == layer.style_id:
                 self._styles.setCurrentIndex(self._styles.count() - 1)
         self._styles.setEnabled(bool(styles))
-        self._styles.setToolTip("Стилі створюються кнопкою «🎨 Стилі шарів» у головному вікні")
+        self._styles.setToolTip(
+            "Без стилю шар повертається до значень об'єкта, крім змінених вручну.\n"
+            "Стилі створюються кнопкою «🎨 Стилі шарів» у головному вікні."
+        )
         self._styles.activated.connect(self._apply_style)
         style_row = QHBoxLayout()
         style_row.addWidget(QLabel("Стиль:"))
@@ -90,9 +94,10 @@ class LayerDialog(QDialog):
         self._check_style()
 
     def result_layer(self) -> Layer:
-        style = self._styles.currentData()
         return replace(
-            self._layer, overrides=self._form.overrides(), style_id=style.id if style else None
+            self._layer,
+            overrides=self._form.overrides(),
+            style_id=self._style.id if self._style else None,
         )
 
     def accept(self) -> None:
@@ -103,13 +108,13 @@ class LayerDialog(QDialog):
             super().accept()
 
     def _apply_style(self) -> None:
-        style = self._styles.currentData()
-        if style:
-            self._form.set_own(style.settings)
+        previous, self._style = self._style, self._styles.currentData()
+        layer = with_style(self.result_layer(), self._style, previous)
+        self._form.set_overrides(layer.overrides)
         self._check_style()
 
     def _check_style(self) -> None:
-        found = deviations(self.result_layer(), self._owner, self._styles.currentData())
+        found = deviations(self.result_layer(), self._owner, self._style)
         self._warning.setText(f"⚠️ Не за стилем: {describe_deviations(found)}")
         self._warning.setVisible(bool(found))
         self._restore.setVisible(bool(found))

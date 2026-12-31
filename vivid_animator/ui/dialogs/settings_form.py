@@ -90,8 +90,10 @@ class SettingsForm(QWidget):
             return None
         return _find_range_problem(self.settings().frame_range)
 
-    def set_own(self, values: Mapping[str, Any]) -> None:
-        """Робить указані значення власними; для яких немає поля, ті лише запам'ятовує."""
+    def set_overrides(self, values: Mapping[str, Any]) -> None:
+        """Замінює всі власні значення; для яких немає поля, ті лише запам'ятовує."""
+        for name in self._own - set(values):
+            self.reset(name)
         self._initial = replace(self._initial, **values)
         for name, value in values.items():
             if name in self._fields:
