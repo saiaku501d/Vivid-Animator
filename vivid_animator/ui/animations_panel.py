@@ -385,6 +385,7 @@ class AnimationsPanel(QWidget):
             animation_ids,
             allow_still=False,
             trimming=workspace.session.trimming,
+            scale=workspace.session.export_scale,
         )
 
 

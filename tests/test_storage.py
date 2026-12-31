@@ -79,7 +79,7 @@ DOCUMENT = Document(
         naming_rules={"_J": "куртка"},
         styles=(Style("s1", "Тіні", {"opacity": 60, "mirrored": False}, ("_S", "_shadow")),),
     ),
-    Session("Інший", "v1", frozenset({Location("Інший", ("А",))}), Trimming(True, 2.0)),
+    Session("Інший", "v1", frozenset({Location("Інший", ("А",))}), Trimming(True, 2.0), 4),
 )
 
 OLD_SETTINGS = {
@@ -362,3 +362,11 @@ def test_eighth_format_is_upgraded(repository):
         del owner["objects"][0]["layers"][0]["style_id"]
     write(repository, {**raw, "schema_version": 8})
     assert repository.load() == document
+
+
+def test_ninth_format_is_upgraded(repository):
+    """Формат, що був до збільшення під час експорту."""
+    raw = encode(Document())
+    del raw["session"]["export_scale"]
+    write(repository, {**raw, "schema_version": 9})
+    assert repository.load() == Document()

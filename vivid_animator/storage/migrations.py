@@ -10,7 +10,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 class UnsupportedSchemaError(Exception):
@@ -244,6 +244,11 @@ def _from_8_to_9(old: Raw) -> Raw:
     }
 
 
+def _from_9_to_10(old: Raw) -> Raw:
+    """З'являється збільшення під час експорту."""
+    return {**old, "schema_version": 10, "session": {**old["session"], "export_scale": 1}}
+
+
 _MIGRATIONS = {
     1: _from_1_to_2,
     2: _from_2_to_3,
@@ -253,4 +258,5 @@ _MIGRATIONS = {
     6: _from_6_to_7,
     7: _from_7_to_8,
     8: _from_8_to_9,
+    9: _from_9_to_10,
 }

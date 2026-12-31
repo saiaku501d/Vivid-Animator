@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QHBoxLayout,
+    QLabel,
     QProgressBar,
     QVBoxLayout,
     QWidget,
@@ -21,6 +22,7 @@ from ..core.formats import EXPORTERS, exporter_for
 from ..core.model import FULL_SIZE, Trimming
 from ..services.export import ExportService
 from ..services.workspace import Workspace
+from .counter_box import CounterBox
 from .dialogs.save_animation import ask_save_path
 from .helpers import make_button
 
@@ -63,6 +65,21 @@ class ExportBar(QWidget):
         size.addWidget(self._trim)
         size.addWidget(self._square, 1)
 
+        self._scale = CounterBox(1, 100)
+        self._scale.setPrefix("×")
+        self._scale.setToolTip(
+            "Програми перегляду розмивають дрібну піксельну графіку, коли її збільшують.\n"
+            "Збільшена під час збереження лишається чіткою. Діє на будь-який експорт, крім\n"
+            "наліпки: її розмір задає Telegram. У звичайній папці такі файли мають у назві «_x4»."
+        )
+        self._scale.valueChanged.connect(workspace.set_export_scale)
+        self._scale_hint = QLabel()
+        self._scale_hint.setStyleSheet("color: gray; font-style: italic;")
+        scale = QHBoxLayout()
+        scale.addWidget(QLabel("🔎 Збільшення:"))
+        scale.addWidget(self._scale)
+        scale.addWidget(self._scale_hint, 1)
+
         self._export = make_button("🚀 Зібрати ПОТОЧНУ", self._start, color="#4CAF50", padding=10)
         self._export_to = make_button(
             "💾 Зберегти як…",
@@ -87,6 +104,7 @@ class ExportBar(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(size)
+        layout.addLayout(scale)
         layout.addLayout(buttons)
         layout.addWidget(self._running)
 
@@ -106,6 +124,12 @@ class ExportBar(QWidget):
             self._square.setCurrentIndex(self._square.findData(trimming.square_ratio))
         self._square.setEnabled(trimming.enabled)
 
+        scale = self._workspace.session.export_scale
+        self._scale.show_value(scale)
+        self._scale_hint.setText(
+            f"кожен піксель – квадрат {scale}×{scale}" if scale > 1 else "справжній розмір"
+        )
+
     def _on_trimming_changed(self) -> None:
         trimming = Trimming(self._trim.isChecked(), self._square.currentData())
         self._workspace.set_trimming(trimming)
@@ -121,6 +145,7 @@ class ExportBar(QWidget):
             [workspace.animation_id],
             allow_still=True,
             trimming=workspace.session.trimming,
+            scale=workspace.session.export_scale,
             target=target,
             matte=self._matte,
         )
@@ -128,7 +153,7 @@ class ExportBar(QWidget):
     def _start_elsewhere(self) -> None:
         animation = self._workspace.animation
         name = self._workspace.project.full_name(animation)
-        # Без «_min»: в обраному місці плутати анімацію нема з чим.
+        # Без «_min» і «_x4»: в обраному місці плутати анімацію нема з чим.
         file_name = export_file_name(
             safe_file_names([name])[name],
             animation,

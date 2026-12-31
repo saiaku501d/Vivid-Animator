@@ -87,6 +87,7 @@ def decode(raw: Raw) -> Document:
             version_id,
             frozenset(_location(folder) for folder in session["expanded"]),
             Trimming(**session["trimming"]),
+            session["export_scale"],
         ),
     )
 

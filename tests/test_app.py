@@ -510,6 +510,33 @@ def test_minimal_size_is_shown_exported_and_remembered(app, game):
     assert app.repository.load().session.trimming == Trimming(True)
 
 
+def test_export_scale_is_typed_shown_and_remembered(app):
+    app.add_ready_animation()
+    app.workspace.update_animation(single_frame=True)  # без програвання розмір теж оновлюється
+    wait_until(lambda: any(app.preview._frames))
+    assert "8×8" in app.preview._counter.text()
+    app.click("Зібрати ПОТОЧНУ")
+    assert exported(app) == ["hero_frame0.webp"]
+
+    field = app.window.findChild(ExportBar)._scale
+    field.selectAll()
+    QTest.keyClicks(field, "12")
+    assert app.workspace.session.export_scale == 1  # набране наполовину не застосовується
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert "96×96" in app.preview._counter.text()
+    app.click("Зібрати ПОТОЧНУ")
+    assert exported(app) == ["hero_frame0.webp", "hero_frame0_x12.webp"]
+    app.click("Зібрати всі")
+    assert exported(app) == ["hero_frame0.webp", "hero_frame0_x12.webp", "hero_x12.webp"]
+    with Image.open(app.data_dir / "export" / "hero_x12.webp") as image:
+        assert image.size == (96, 96)
+
+    app.workspace.undo()  # скасовує правку, а не вид експорту
+    assert field.value() == 12
+    assert app.workspace.save()
+    assert app.repository.load().session.export_scale == 12
+
+
 # --- Правила версії гри ---
 
 
@@ -1289,7 +1316,7 @@ def test_undone_state_is_saved(app):
 def test_shortcuts_work_even_with_counter_focused(app):
     """Лічильник Qt перехоплює Ctrl+Z, навіть коли скасовувати в ньому нічого."""
     app.workspace.add_animation("a")
-    spin = app.window.findChildren(CounterBox)[0]
+    (spin,) = (s for s in app.window.findChildren(CounterBox) if s.suffix() == " мс")
     app.window.activateWindow()
     spin.setFocus()
     wait_until(lambda: app.window.isActiveWindow() and spin.hasFocus())

@@ -96,6 +96,8 @@ class PreviewPanel(QWidget):
                 highlight_background=self._selected_in_background,
             )
         )
+        if any(self._frames):
+            self._update_counter()  # на розмір впливає й збільшення, а кадри від нього не залежать
 
     def _clear(self, text: str) -> None:
         self._preview.cancel()
@@ -128,16 +130,20 @@ class PreviewPanel(QWidget):
         self._index = (self._index + 1) % len(self._frames)
         self._show_current()
 
-    def _show_current(self) -> None:
-        number = self._frame_numbers[self._index]
+    def _update_counter(self) -> None:
+        """Номер кадру й розмір, який матиме збережений файл."""
         animation = self._workspace.animation
         paused = " (Пауза)" if animation.single_frame else ""
         size = next(pixmap.size() for pixmap in self._frames if pixmap)
+        size *= self._workspace.session.export_scale
         self._counter.setText(
-            f"Кадр: {number} / {animation.frames_count - 1}{paused}"
+            f"Кадр: {self._frame_numbers[self._index]} / {animation.frames_count - 1}{paused}"
             f"   {size.width()}×{size.height()}"
         )
 
+    def _show_current(self) -> None:
+        self._update_counter()
+        number = self._frame_numbers[self._index]
         pixmap = self._frames[self._index]
         if pixmap:
             self._picture.setPixmap(

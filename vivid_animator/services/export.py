@@ -46,6 +46,7 @@ class ExportService(QObject):
         *,
         allow_still: bool,
         trimming: Trimming = FULL_SIZE,
+        scale: int = 1,
         target: Path | None = None,
         matte: str = "#FFFFFF",
     ) -> None:
@@ -67,6 +68,7 @@ class ExportService(QObject):
                 tuple(animation_ids),
                 allow_still,
                 trimming,
+                scale,
                 target,
                 matte,
                 self._cancel,
@@ -84,6 +86,7 @@ class ExportService(QObject):
         animation_ids: Sequence[str],
         allow_still: bool,
         trimming: Trimming,
+        scale: int,
         target: Path | None,
         matte: str,
         cancel: threading.Event,
@@ -104,7 +107,7 @@ class ExportService(QObject):
                     raise ExportError("не вибрано версію гри")
                 still = allow_still and animation.single_frame
                 path = target or self._output_dir / export_file_name(
-                    file_name, animation, still=still, trimming=trimming
+                    file_name, animation, still=still, trimming=trimming, scale=scale
                 )
                 backgrounds = background_source(version) if animation.background.objects else None
                 export_animation(
@@ -115,6 +118,7 @@ class ExportService(QObject):
                     still=still,
                     alignment=version.alignment,
                     trimming=trimming,
+                    scale=scale,
                     backgrounds=self._catalogs.get_or_scan(*backgrounds) if backgrounds else None,
                     matte=matte,
                     is_cancelled=cancel.is_set,

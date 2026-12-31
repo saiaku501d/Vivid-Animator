@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -9,20 +10,26 @@ from pathlib import Path
 from PIL import Image
 
 from .catalog import SpriteCatalog
-from .formats import EXPORTERS, ExportError, exporter_for
+from .formats import EXPORTERS, ExportError, enlarge, exporter_for
 from .model import FULL_SIZE, Alignment, Animation, Trimming
-from .rendering import ImageCache
+from .rendering import Cancelled, ImageCache
 from .scene import render_scene, scene_of
 
+# Разом пікселів у всіх кадрах після збільшення. Це 1,6 ГБ пам'яті й близько хвилини роботи.
+_MAX_ENLARGED_PIXELS = 400_000_000
 
-def export_file_name(base: str, animation: Animation, *, still: bool, trimming: Trimming) -> str:
+
+def export_file_name(
+    base: str, animation: Animation, *, still: bool, trimming: Trimming, scale: int = 1
+) -> str:
     """Ім'я файлу у звичайному місці. Різні види експорту не перезаписують один одного."""
     exporter = EXPORTERS.get(animation.export_format)
     if exporter is None:
         raise ExportError(f"невідомий формат «{animation.export_format}»")
     frame = f"_frame{animation.target_frame}" if still else ""
     size = "_min" if trimming.enabled else ""
-    return f"{base}{frame}{size}.{exporter.extension}"
+    enlarged = f"_x{scale}" if scale > 1 else ""
+    return f"{base}{frame}{size}{enlarged}.{exporter.extension}"
 
 
 def export_animation(
@@ -34,6 +41,7 @@ def export_animation(
     still: bool,
     alignment: Alignment = Alignment.BOTTOM,
     trimming: Trimming = FULL_SIZE,
+    scale: int = 1,
     backgrounds: SpriteCatalog | None = None,
     matte: str = "#FFFFFF",
     is_cancelled: Callable[[], bool] = lambda: False,
@@ -42,7 +50,8 @@ def export_animation(
     """Експортує анімацію (або її вибраний кадр, якщо `still`) у файл `path`.
 
     Формат визначає розширення. `backgrounds` – файли з папки фонів, а `matte` – колір,
-    що замінить прозорість, якщо формат її не має.
+    що замінить прозорість, якщо формат її не має. `scale` – у скільки разів збільшити
+    готову картинку; формати зі сталим розміром його не враховують.
     Кадри без жодного видимого шару лишаються в анімації порожніми, щоб тривалість
     і нумерація збігалися з прев'ю.
     """
@@ -57,17 +66,37 @@ def export_animation(
             raise ExportError(f"кадр {animation.target_frame} порожній")
         raise ExportError("немає кадрів")
 
+    size = drawn[0].size
+    if exporter.max_side is None:
+        scale = 1
+    elif scale > 1:
+        largest = _largest_scale(size, len(images), exporter.max_side)
+        if scale > largest:
+            raise ExportError(
+                f"збільшення ×{scale} завелике для цієї анімації (кадр {size[0]}×{size[1]}, "
+                f"кадрів: {len(images)}). Можна щонайбільше ×{largest}"
+            )
+
     if still:
-        exporter.save_still(drawn[0], path)
+        exporter.save_still(enlarge(drawn[0], scale), path)
         return
 
     if len(drawn) < len(images):
         on_warning(f"ℹ️ Порожніх кадрів: {len(images) - len(drawn)} з {len(images)}.")
-    size = drawn[0].size
-    filled = [image or Image.new("RGBA", size, (0, 0, 0, 0)) for image in images]
-    if not exporter.transparent:
-        filled = [_on_matte(image, matte) for image in filled]
-    exporter.save_animation(filled, path, animation.duration_ms, on_warning)
+    empty = Image.new("RGBA", size, (0, 0, 0, 0))
+    ready = []
+    for image in images:
+        if is_cancelled():
+            raise Cancelled
+        image = enlarge(image or empty, scale)
+        ready.append(image if exporter.transparent else _on_matte(image, matte))
+    exporter.save_animation(ready, path, animation.duration_ms, on_warning)
+
+
+def _largest_scale(size: tuple[int, int], frames_count: int, max_side: int) -> int:
+    width, height = size
+    by_memory = math.isqrt(_MAX_ENLARGED_PIXELS // (width * height * frames_count))
+    return max(1, min(max_side // max(size), by_memory))
 
 
 def _on_matte(image: Image.Image, color: str) -> Image.Image:

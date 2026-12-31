@@ -317,6 +317,7 @@ class Session:
     version_id: str | None = None
     expanded: frozenset[Location] = frozenset()  # розгорнуті папки
     trimming: Trimming = FULL_SIZE
+    export_scale: int = 1  # у стільки разів збільшуються сторони картинки під час збереження
 
 
 @dataclass(frozen=True)

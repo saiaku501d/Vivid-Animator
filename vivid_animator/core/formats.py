@@ -32,6 +32,7 @@ class Exporter(Protocol):
     next_step: str  # що зробити з файлом далі, якщо це не очевидно
     has_stills: bool  # чи можна зберегти окремий кадр
     transparent: bool  # якщо ні, отримує кадри вже на тлі й з парними сторонами
+    max_side: int | None  # до скількох пікселів можна збільшити; None – розмір задає сам формат
 
     def save_still(self, frame: Image.Image, path: Path) -> None: ...
 
@@ -47,6 +48,9 @@ class WebpExporter:
     next_step = ""
     has_stills = True
     transparent = True
+    max_side = 16383  # більше формат не вміє
+
+    _LARGE_FRAME = 1_000_000  # пікселів
 
     def save_still(self, frame: Image.Image, path: Path) -> None:
         frame.save(path, format="WEBP", lossless=True)
@@ -62,6 +66,9 @@ class WebpExporter:
             duration=duration_ms,
             loop=0,
             lossless=True,
+            # Великі кадри типовий режим (0) стискає вдесятеро, а то й у сто разів гірше.
+            # Старші режими повільніші, а файл від них буває навіть більшим, ніж від 1.
+            method=1 if frames[0].width * frames[0].height > self._LARGE_FRAME else 0,
         )
 
 
@@ -72,6 +79,7 @@ class GifExporter:
     next_step = ""
     has_stills = True
     transparent = True
+    max_side = 16383
 
     def save_still(self, frame: Image.Image, path: Path) -> None:
         frame.save(path, format="GIF")
@@ -101,6 +109,7 @@ class Mp4Exporter:
     next_step = ""
     has_stills = False
     transparent = False
+    max_side = 4096  # більші відео відтворюють не всі пристрої
 
     def save_still(self, frame: Image.Image, path: Path) -> None:
         raise ExportError("MP4 підходить лише для анімацій, а не для одного кадру")
@@ -135,6 +144,7 @@ class StickerExporter:
     )
     has_stills = False
     transparent = True
+    max_side = None
 
     SIDE = 512  # довша сторона рівно така, інша – не більша
     MAX_FPS = 30
@@ -156,8 +166,12 @@ class StickerExporter:
     def _scaled(self, image: Image.Image) -> Image.Image:
         scale = self.SIDE / max(image.size)
         # Парні сторони: колір у відео зберігається для квадратів 2×2.
-        width, height = (max(2, round(side * scale / 2) * 2) for side in image.size)
-        return image.resize((width, height), Image.Resampling.LANCZOS)
+        size = tuple(max(2, round(side * scale / 2) * 2) for side in image.size)
+        if scale <= 1:
+            return image.resize(size, Image.Resampling.LANCZOS)
+        # Плавне збільшення розмило б піксельну графіку. Тому кожен піксель спершу стає
+        # квадратом, а до точного розміру зводяться вже квадрати: змішуються лише їхні межі.
+        return enlarge(image, math.ceil(scale)).resize(size, Image.Resampling.BOX)
 
     def _fit_time(
         self, frames: Sequence[Image.Image], duration_ms: int, warn: Warn
@@ -219,6 +233,13 @@ EXPORTERS: dict[str, Exporter] = {
     exporter.key: exporter
     for exporter in (WebpExporter(), GifExporter(), StickerExporter(), Mp4Exporter())
 }
+
+
+def enlarge(image: Image.Image, scale: int) -> Image.Image:
+    """Кожен піксель стає квадратом `scale` × `scale`, без згладжування."""
+    if scale == 1:
+        return image
+    return image.resize((image.width * scale, image.height * scale), Image.Resampling.NEAREST)
 
 
 def exporter_for(path: Path) -> Exporter:

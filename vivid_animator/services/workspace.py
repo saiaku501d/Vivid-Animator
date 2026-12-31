@@ -217,6 +217,10 @@ class Workspace(QObject):
         self._session = replace(self._session, trimming=trimming)
         self._notify()
 
+    def set_export_scale(self, scale: int) -> None:
+        self._session = replace(self._session, export_scale=scale)
+        self._notify()
+
     # --- Анімації ---
 
     def add_animation(self, name: str, folder: Location | None = None) -> None:
@@ -749,6 +753,7 @@ class Workspace(QObject):
             snapshot.session,
             expanded=self._session.expanded | returning,
             trimming=self._session.trimming,
+            export_scale=self._session.export_scale,
         )
         self._animation_id = snapshot.animation_id
         self._fix_session()

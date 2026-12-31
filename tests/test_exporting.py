@@ -12,17 +12,17 @@ from vivid_animator.core.exporting import (
     export_file_name,
     safe_file_names,
 )
-from vivid_animator.core.formats import EXPORTERS
+from vivid_animator.core.formats import EXPORTERS, enlarge
 from vivid_animator.core.model import FULL_SIZE, Animation, Layer, SpriteObject, Trimming
 from vivid_animator.core.rendering import ImageCache
 
 
-def export(game, tmp_path, *, still=False, keys=("x",), trimming=FULL_SIZE, **settings):
+def export(game, tmp_path, *, still=False, keys=("x",), trimming=FULL_SIZE, scale=1, **settings):
     layers = tuple(Layer(key, key) for key in keys)
     animation = Animation(name="a", objects=(SpriteObject("o", "*", layers=layers),), **settings)
-    path = tmp_path / export_file_name("v1.5", animation, still=still, trimming=trimming)
-    catalog = SpriteCatalog.scan(game.root)
-    export_animation(animation, path, catalog, ImageCache(), still=still, trimming=trimming)
+    look = {"still": still, "trimming": trimming, "scale": scale}
+    path = tmp_path / export_file_name("v1.5", animation, **look)
+    export_animation(animation, path, SpriteCatalog.scan(game.root), ImageCache(), **look)
     return path
 
 
@@ -71,6 +71,61 @@ def test_minimal_size(game, tmp_path, export_format):
     with Image.open(full) as before, Image.open(small) as after:
         assert (before.size, after.size) == ((40, 60), (12, 12))
     assert total_duration(small) == total_duration(full) == 300
+
+
+def pixel_art():
+    """Кожен піксель іншого кольору, тож будь-яке змішування помітне."""
+    image = Image.new("RGBA", (6, 5))
+    image.putdata([(i * 8, i * 97 % 256, i * 53 % 256, 255) for i in range(30)])
+    return image
+
+
+@pytest.mark.parametrize(
+    ("export_format", "still"), [("webp", False), ("webp", True), ("gif", False)]
+)
+def test_enlarged_pixels_are_exact_squares(game, tmp_path, export_format, still):
+    art = pixel_art()
+    game("x", 2, size=art.size)
+    for file in game.root.rglob("x_*.png"):
+        art.save(file)
+    settings = {"frames_count": 2, "export_format": export_format, "still": still}
+    path = export(game, tmp_path, scale=3, **settings)
+    assert path.stem == ("v1.5_frame0_x3" if still else "v1.5_x3")
+    with Image.open(path) as image:
+        saved = image.convert("RGBA")
+    assert saved.size == (18, 15)
+    pixels = [(x, y) for x in range(18) for y in range(15)]
+    assert all(saved.getpixel(p) == art.getpixel((p[0] // 3, p[1] // 3)) for p in pixels)
+
+    both = export(game, tmp_path, scale=3, trimming=Trimming(True), **settings)
+    assert both.stem == path.stem.replace("_x3", "_min_x3")
+    with Image.open(both) as image:
+        assert image.size == (18, 18)
+
+
+def test_too_large_scale_names_the_largest_possible(game, tmp_path, monkeypatch):
+    game("x", 2, size=(100, 200))
+    with pytest.raises(ExportError, match="щонайбільше ×81$"):  # сторона WebP – до 16383
+        export(game, tmp_path, scale=82, frames_count=2)
+    monkeypatch.setattr("vivid_animator.core.exporting._MAX_ENLARGED_PIXELS", 100 * 200 * 2 * 9)
+    with pytest.raises(ExportError, match="щонайбільше ×3$"):
+        export(game, tmp_path, scale=4, frames_count=2)
+    assert list(tmp_path.glob("*.webp")) == []
+    with Image.open(export(game, tmp_path, scale=3, frames_count=2)) as image:
+        assert image.size == (300, 600)
+
+
+def test_large_webp_stays_small(tmp_path):
+    """Типовий режим стиснення роздуває великі кадри, хоч нових деталей у них немає."""
+    art = Image.radial_gradient("L").resize((125, 225))
+    art = Image.merge("RGB", (art, art.rotate(180), art.transpose(Image.Transpose.FLIP_TOP_BOTTOM)))
+    frames = [enlarge(image.convert("RGBA"), 8) for image in (art, art.rotate(90))]
+    path = tmp_path / "x.webp"
+    EXPORTERS["webp"].save_animation(frames, path, 100, print)
+    frames[0].save(
+        fast := tmp_path / "fast.webp", save_all=True, append_images=frames[1:], lossless=True
+    )
+    assert path.stat().st_size * 2 < fast.stat().st_size
 
 
 def test_extension_defines_the_format(game, tmp_path):
@@ -133,6 +188,25 @@ def test_mp4_for_telegram(game, tmp_path):
         export_animation(animation, path, catalog, ImageCache(), still=True)
 
 
+def test_enlarged_mp4_keeps_colors_of_single_pixels(game, tmp_path):
+    """У відео один колір на квадрат 2×2, тому без збільшення сусідні пікселі змішуються."""
+    colors = ((220, 30, 40, 255), (30, 60, 210, 255))
+    game("x", 1, size=(7, 5))
+    (file,) = game.root.rglob("x_*.png")
+    art = Image.new("RGBA", (7, 5))
+    art.putdata([colors[i % 2] for i in range(35)])
+    art.save(file)
+    animation = Animation(name="a", objects=(SpriteObject("o", "*", layers=(Layer("x", "x"),)),))
+    path = tmp_path / "x.mp4"
+    catalog = SpriteCatalog.scan(game.root)
+    export_animation(animation, path, catalog, ImageCache(), still=False, scale=8)
+    (frame,), _ = read_video(path)
+    assert frame.size == (56, 40)
+    for x, y in ((0, 0), (1, 0), (3, 2), (6, 4)):
+        center = frame.getpixel((x * 8 + 4, y * 8 + 4))
+        assert all(abs(a - b) <= 12 for a, b in zip(center, art.getpixel((x, y)), strict=False))
+
+
 def read_sticker(path):
     """Кадри з прозорістю (її віддає лише libvpx) і тривалість у мілісекундах."""
     with av.open(str(path)) as container:
@@ -175,6 +249,34 @@ def test_sticker_keeps_transparency(game, tmp_path):
 
     with pytest.raises(ExportError):
         export_animation(animation, path, SpriteCatalog.scan(game.root), ImageCache(), still=True)
+
+
+@pytest.mark.parametrize("side", [10, 180, 300])
+def test_sticker_has_sharp_pixels_and_fills_its_size(tmp_path, side):
+    """Між двома кольорами – чітка межа, а не плавний перехід."""
+    art = Image.new("RGBA", (side, side), (220, 30, 40, 255))
+    art.paste((30, 60, 210, 255), (side // 2, 0, side, side))
+    path = tmp_path / "x.webm"
+    EXPORTERS["sticker"].save_animation([art], path, 100, print)
+    (frame,), _ = read_sticker(path)
+    assert frame.size == (512, 512)
+    row = [frame.getpixel((x, 256)) for x in range(512)]
+    mixed = [p for p in row if not is_near(p, (220, 30, 40)) and not is_near(p, (30, 60, 210))]
+    assert len(mixed) <= 4
+
+
+def is_near(pixel, color):
+    return all(abs(a - b) <= 16 for a, b in zip(pixel, color, strict=False))
+
+
+def test_sticker_ignores_scale(game, tmp_path):
+    game("x", 1, size=(10, 10))
+    animation = Animation(name="a", objects=(SpriteObject("o", "*", layers=(Layer("x", "x"),)),))
+    path = tmp_path / "x.webm"
+    catalog = SpriteCatalog.scan(game.root)
+    export_animation(animation, path, catalog, ImageCache(), still=False, scale=100_000)
+    (frame,), _ = read_sticker(path)
+    assert frame.size == (512, 512)
 
 
 @pytest.mark.parametrize(
