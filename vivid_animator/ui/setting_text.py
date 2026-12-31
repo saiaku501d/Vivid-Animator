@@ -1,8 +1,8 @@
-"""Налаштування об'єктів і шарів словами: «прозорість 60 %, зсув X 5»."""
+"""Налаштування й кадри об'єктів і шарів словами: «прозорість 60 %, зсув X 5»."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..core.model import Layer, SpriteObject
@@ -34,6 +34,18 @@ def describe_deviations(deviations: Mapping[str, tuple[Any, Any]]) -> str:
         f"{_LABELS[name]} {_format(name, actual)} → {_format(name, expected)}"
         for name, (actual, expected) in deviations.items()
     )
+
+
+def describe_numbers(numbers: Sequence[int], most: int = 3) -> str:
+    """[0, 3, 4, 5] → «0, 3–5». Проміжки понад `most` замінює «…»."""
+    ranges: list[list[int]] = []
+    for number in numbers:
+        if ranges and ranges[-1][1] == number - 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    texts = [str(first) if first == last else f"{first}–{last}" for first, last in ranges]
+    return ", ".join(texts[:most]) + ("…" if len(texts) > most else "")
 
 
 def _format(name: str, value: Any) -> str:

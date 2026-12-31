@@ -97,6 +97,10 @@ class LayersPanel(QWidget):
             workspace.project.naming_rules,
             workspace.backgrounds if self._is_background else workspace.catalog,
             workspace.project.styles,
+            # Зображення фону нерухомі, тож кадрів їм вистачає завжди.
+            workspace.animation.frames_count
+            if workspace.animation and not self._is_background
+            else 0,
         )
         deviating = self._deviating()
         self._warning.setText(f"⚠️ Розходяться зі стилем: {len(deviating)}")

@@ -69,7 +69,8 @@ from vivid_animator.ui.layer_tree import LayerTree, plan_drop
 from vivid_animator.ui.main_window import MainWindow
 from vivid_animator.ui.objects_tabs import ObjectsTabs
 from vivid_animator.ui.outline import Outline, draw_outline
-from vivid_animator.ui.preview_panel import PreviewPanel, describe_numbers
+from vivid_animator.ui.preview_panel import PreviewPanel
+from vivid_animator.ui.setting_text import describe_numbers
 from vivid_animator.ui.switch_bar import SwitchBar
 from vivid_animator.ui.tag_filter import TagFilter
 from vivid_animator.ui.tag_tree import group_drop_index, tag_drop_place
@@ -362,6 +363,29 @@ def test_frame_numbers_are_described_briefly():
     assert describe_numbers([4]) == "4"
     assert describe_numbers([0, 3, 4, 5]) == "0, 3–5"
     assert describe_numbers([0, 2, 4, 6, 8]) == "0, 2, 4…"
+
+
+def test_layers_with_too_few_frames_are_marked(app, game):
+    game("hero_K", 2)
+    app.add_ready_animation()
+    workspace, short = app.workspace, NodePath(0, 2)
+    assert app.tree_rows() == [["hero_B", "hero_J", "hero_K   🎞️ 2 з 4 кадр."]]
+    item = app.tree.topLevelItem(0)
+    assert "коротших шарів: 1" in item.text(0)
+    assert item.child(2).font(0).italic() and not item.child(1).font(0).italic()
+    assert "2–3" in item.child(2).toolTip(0) and "Зникає на кадрі: 2" in item.child(2).toolTip(0)
+
+    workspace.update_animation(frames_count=5)  # більше, ніж має будь-який шар
+    assert [("🎞️" in row) for row in app.tree_rows()[0]] == [True, True, True]
+    workspace.update_animation(frames_count=2)
+    assert app.tree_rows() == [["hero_B", "hero_J", "hero_K"]]
+    assert "коротших" not in app.tree.topLevelItem(0).text(0)
+
+    workspace.update_animation(frames_count=4)
+    own_settings(workspace, short, end_frame=2)
+    assert "🎞️" not in app.tree_rows()[0][2]
+    own_settings(workspace, short, freeze_last=True)
+    assert "🎞️" not in app.tree_rows()[0][2]
 
 
 def switch_button(app, index):

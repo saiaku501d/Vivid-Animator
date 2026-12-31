@@ -16,6 +16,7 @@ from ..services.workspace import Workspace
 from .fullscreen import FullscreenPreview
 from .helpers import make_button
 from .outline import Outline, draw_outline
+from .setting_text import describe_numbers
 
 _PREVIEW_SIZE = 350
 
@@ -215,15 +216,3 @@ def make_outlines(found: Sequence[Sequence[Area]], size: QSize | None) -> list[O
         everywhere |= rect
     elsewhere = Outline(() if everywhere.isEmpty() else (everywhere,), present=False)
     return [Outline(areas) if areas else elsewhere for areas in visible]
-
-
-def describe_numbers(numbers: Sequence[int], most: int = 3) -> str:
-    """[0, 3, 4, 5] → «0, 3–5». Проміжки понад `most` замінює «…»."""
-    ranges: list[list[int]] = []
-    for number in numbers:
-        if ranges and ranges[-1][1] == number - 1:
-            ranges[-1][1] = number
-        else:
-            ranges.append([number, number])
-    texts = [str(first) if first == last else f"{first}–{last}" for first, last in ranges]
-    return ", ".join(texts[:most]) + ("…" if len(texts) > most else "")
