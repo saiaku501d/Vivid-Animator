@@ -69,13 +69,11 @@ def export_animation(
     size = drawn[0].size
     if exporter.max_side is None:
         scale = 1
-    elif scale > 1:
-        largest = _largest_scale(size, len(images), exporter.max_side)
-        if scale > largest:
-            raise ExportError(
-                f"збільшення ×{scale} завелике для цієї анімації (кадр {size[0]}×{size[1]}, "
-                f"кадрів: {len(images)}). Можна щонайбільше ×{largest}"
-            )
+    elif scale > (largest := largest_scale(size, len(images), exporter.max_side)):
+        raise ExportError(
+            f"збільшення ×{scale} завелике для цієї анімації (кадр {size[0]}×{size[1]}, "
+            f"кадрів: {len(images)}). Можна щонайбільше ×{largest}"
+        )
 
     if still:
         exporter.save_still(enlarge(drawn[0], scale), path)
@@ -93,7 +91,8 @@ def export_animation(
     exporter.save_animation(ready, path, animation.duration_ms, on_warning)
 
 
-def _largest_scale(size: tuple[int, int], frames_count: int, max_side: int) -> int:
+def largest_scale(size: tuple[int, int], frames_count: int, max_side: int) -> int:
+    """У скільки разів щонайбільше можна збільшити анімацію з такими кадрами."""
     width, height = size
     by_memory = math.isqrt(_MAX_ENLARGED_PIXELS // (width * height * frames_count))
     return max(1, min(max_side // max(size), by_memory))

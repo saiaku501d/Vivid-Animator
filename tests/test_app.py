@@ -1,6 +1,7 @@
 """Сценарії користувача у справжньому (невидимому) вікні."""
 
 import json
+import re
 import threading
 import time
 from dataclasses import replace
@@ -482,6 +483,11 @@ def test_video_asks_for_a_background(app, save_dialog, monkeypatch):
     assert save_dialog.suggested.name == "hero_frame0.webp"
 
 
+def shown_size(app):
+    """Розмір майбутнього файлу, показаний біля поля збільшення (без оформлення)."""
+    return re.sub("<[^>]*>", "", app.window.findChild(ExportBar)._size_hint.text())
+
+
 def test_minimal_size_is_shown_exported_and_remembered(app, game):
     game("hero_canvas", 4, size=(60, 100), color=(0, 0, 0, 0))
     app.add_ready_animation()
@@ -491,14 +497,14 @@ def test_minimal_size_is_shown_exported_and_remembered(app, game):
         return {(f.width(), f.height()) for f in app.preview._frames if f}
 
     assert shown() == {(60, 100)}
-    assert "60×100" in app.preview._counter.text()
+    assert shown_size(app) == "60×100"
     app.click("Зібрати ПОТОЧНУ")
     assert exported(app) == ["hero.webp"]
 
     box = app.window.findChild(ExportBar).findChild(QCheckBox)
     box.click()
     wait_until(lambda: shown() == {(8, 8)})
-    assert "8×8" in app.preview._counter.text()
+    assert shown_size(app) == "8×8"
     app.click("Зібрати ПОТОЧНУ")
     assert exported(app) == ["hero.webp", "hero_min.webp"]
     app.click("Зібрати всі")
@@ -514,7 +520,7 @@ def test_export_scale_is_typed_shown_and_remembered(app):
     app.add_ready_animation()
     app.workspace.update_animation(single_frame=True)  # без програвання розмір теж оновлюється
     wait_until(lambda: any(app.preview._frames))
-    assert "8×8" in app.preview._counter.text()
+    assert shown_size(app) == "8×8"
     app.click("Зібрати ПОТОЧНУ")
     assert exported(app) == ["hero_frame0.webp"]
 
@@ -523,7 +529,7 @@ def test_export_scale_is_typed_shown_and_remembered(app):
     QTest.keyClicks(field, "12")
     assert app.workspace.session.export_scale == 1  # набране наполовину не застосовується
     QTest.keyClick(field, Qt.Key.Key_Return)
-    assert "96×96" in app.preview._counter.text()
+    assert shown_size(app) == "8×8 → 96×96"
     app.click("Зібрати ПОТОЧНУ")
     assert exported(app) == ["hero_frame0.webp", "hero_frame0_x12.webp"]
     app.click("Зібрати всі")
@@ -535,6 +541,23 @@ def test_export_scale_is_typed_shown_and_remembered(app):
     assert field.value() == 12
     assert app.workspace.save()
     assert app.repository.load().session.export_scale == 12
+
+
+def test_shown_size_follows_the_animation_and_warns_about_the_limit(app, monkeypatch):
+    assert shown_size(app) == ""  # анімації ще немає
+    app.add_ready_animation()
+    wait_until(lambda: shown_size(app) == "8×8")
+
+    monkeypatch.setattr("vivid_animator.core.exporting._MAX_ENLARGED_PIXELS", 8 * 8 * 4 * 25)
+    app.workspace.set_export_scale(5)
+    assert shown_size(app) == "8×8 → 40×40"
+    app.workspace.set_export_scale(6)
+    assert shown_size(app) == "48×48 завелике, можна до ×5"
+    app.workspace.update_animation(single_frame=True)  # один кадр можна збільшити сильніше
+    wait_until(lambda: shown_size(app) == "8×8 → 48×48")
+
+    app.workspace.add_animation("порожня")
+    wait_until(lambda: shown_size(app) == "")
 
 
 # --- Правила версії гри ---

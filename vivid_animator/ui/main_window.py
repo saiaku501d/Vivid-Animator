@@ -37,6 +37,8 @@ class MainWindow(QMainWindow):
         objects = ObjectsTabs(workspace)
         preview_panel = PreviewPanel(workspace, preview)
         objects.layer_selected.connect(preview_panel.set_selected_layer)
+        export_bar = ExportBar(workspace, exporter)
+        preview_panel.frames_changed.connect(export_bar.set_frames)
 
         center_column = QWidget()
         center = QVBoxLayout(center_column)
@@ -49,7 +51,7 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout(right_column)
         right.setContentsMargins(0, 0, 0, 0)
         right.addWidget(preview_panel, 1)
-        right.addWidget(ExportBar(workspace, exporter))
+        right.addWidget(export_bar)
         right.addWidget(self._log, 1)
 
         columns = QSplitter()

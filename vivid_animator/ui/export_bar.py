@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import QSignalBlocker, QStandardPaths
+from PyQt6.QtCore import QSignalBlocker, QSize, QStandardPaths
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.exporting import export_file_name, safe_file_names
+from ..core.exporting import export_file_name, largest_scale, safe_file_names
 from ..core.formats import EXPORTERS, exporter_for
 from ..core.model import FULL_SIZE, Trimming
 from ..services.export import ExportService
@@ -46,6 +46,8 @@ class ExportBar(QWidget):
         )
         self._last_extension: str | None = None
         self._matte = "#FFFFFF"
+        self._frame_size: QSize | None = None
+        self._frames_count = 0
 
         self._trim = QCheckBox("✂️ Мінімальний розмір")
         self._trim.setToolTip(
@@ -68,17 +70,18 @@ class ExportBar(QWidget):
         self._scale = CounterBox(1, 100)
         self._scale.setPrefix("×")
         self._scale.setToolTip(
+            "Кожен піксель стає квадратом, напр. 4×4.\n"
             "Програми перегляду розмивають дрібну піксельну графіку, коли її збільшують.\n"
             "Збільшена під час збереження лишається чіткою. Діє на будь-який експорт, крім\n"
             "наліпки: її розмір задає Telegram. У звичайній папці такі файли мають у назві «_x4»."
         )
         self._scale.valueChanged.connect(workspace.set_export_scale)
-        self._scale_hint = QLabel()
-        self._scale_hint.setStyleSheet("color: gray; font-style: italic;")
+        self._size_hint = QLabel()
+        self._size_hint.setToolTip("Ширина й висота майбутнього файлу в пікселях")
         scale = QHBoxLayout()
         scale.addWidget(QLabel("🔎 Збільшення:"))
         scale.addWidget(self._scale)
-        scale.addWidget(self._scale_hint, 1)
+        scale.addWidget(self._size_hint, 1)
 
         self._export = make_button("🚀 Зібрати ПОТОЧНУ", self._start, color="#4CAF50", padding=10)
         self._export_to = make_button(
@@ -124,11 +127,36 @@ class ExportBar(QWidget):
             self._square.setCurrentIndex(self._square.findData(trimming.square_ratio))
         self._square.setEnabled(trimming.enabled)
 
+        self._scale.show_value(self._workspace.session.export_scale)
+        self._show_size()
+
+    def set_frames(self, size: QSize | None, count: int) -> None:
+        """`size` – розмір кадрів без збільшення; None, поки їх немає."""
+        self._frame_size = size
+        self._frames_count = count
+        self._show_size()
+
+    def _show_size(self) -> None:
+        animation, frame = self._workspace.animation, self._frame_size
+        if animation is None or frame is None:
+            self._size_hint.clear()
+            return
+        size = f"{frame.width()}×{frame.height()}"
         scale = self._workspace.session.export_scale
-        self._scale.show_value(scale)
-        self._scale_hint.setText(
-            f"кожен піксель – квадрат {scale}×{scale}" if scale > 1 else "справжній розмір"
-        )
+        if scale == 1:
+            self._size_hint.setText(size)
+            return
+        enlarged = f"<b>{frame.width() * scale}×{frame.height() * scale}</b>"
+        exporter = EXPORTERS.get(animation.export_format)
+        if exporter is not None and exporter.max_side is not None:
+            frame_size = (frame.width(), frame.height())
+            largest = largest_scale(frame_size, self._frames_count, exporter.max_side)
+            if scale > largest:
+                # Без розміру кадру: довгий рядок розсунув би колонку.
+                warning = f'<span style="color: #D32F2F;">завелике, можна до ×{largest}</span>'
+                self._size_hint.setText(f"{enlarged} {warning}")
+                return
+        self._size_hint.setText(f"{size} → {enlarged}")
 
     def _on_trimming_changed(self) -> None:
         trimming = Trimming(self._trim.isChecked(), self._square.currentData())
