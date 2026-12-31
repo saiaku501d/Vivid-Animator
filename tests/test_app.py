@@ -31,6 +31,7 @@ from vivid_animator.core.model import (
     FileNaming,
     FramePosition,
     LayerSettings,
+    LayerSwitch,
     Location,
     SortingRule,
     SpriteObject,
@@ -58,6 +59,7 @@ from vivid_animator.ui.dialogs.save_animation import with_extension
 from vivid_animator.ui.dialogs.sprite_object import SpriteObjectDialog
 from vivid_animator.ui.dialogs.style import StyleDialog
 from vivid_animator.ui.dialogs.styles import StylesDialog
+from vivid_animator.ui.dialogs.switches import SwitchesDialog
 from vivid_animator.ui.dialogs.tags import TagsDialog
 from vivid_animator.ui.dialogs.version_rules import VersionRulesDialog
 from vivid_animator.ui.drop_tree import Where
@@ -68,6 +70,7 @@ from vivid_animator.ui.main_window import MainWindow
 from vivid_animator.ui.objects_tabs import ObjectsTabs
 from vivid_animator.ui.outline import Outline, draw_outline
 from vivid_animator.ui.preview_panel import PreviewPanel, describe_numbers
+from vivid_animator.ui.switch_bar import SwitchBar
 from vivid_animator.ui.tag_filter import TagFilter
 from vivid_animator.ui.tag_tree import group_drop_index, tag_drop_place
 
@@ -359,6 +362,82 @@ def test_frame_numbers_are_described_briefly():
     assert describe_numbers([4]) == "4"
     assert describe_numbers([0, 3, 4, 5]) == "0, 3–5"
     assert describe_numbers([0, 2, 4, 6, 8]) == "0, 2, 4…"
+
+
+def switch_button(app, index):
+    toolbar = app.window.findChild(SwitchBar)._toolbar
+    return toolbar.widgetForAction(toolbar.actions()[index])
+
+
+def enabled_layers(app):
+    objects = app.workspace.animation.objects
+    return [layer.key for obj in objects for layer in obj.layers if layer.enabled]
+
+
+def test_switch_hides_and_shows_its_layers(app, game):
+    game("hero_J2", 4)
+    app.add_ready_animation()
+    workspace = app.workspace
+    workspace.set_switches([LayerSwitch("Куртки", ("_J",)), LayerSwitch("Ефекти", ("fx",))])
+    jackets, effects = switch_button(app, 0), switch_button(app, 1)
+    assert "👁" in jackets.text() and "hero_J2" in jackets.toolTip()
+    assert not effects.isEnabled()  # таких шарів в анімації немає
+
+    QTest.mouseClick(jackets, Qt.MouseButton.LeftButton)
+    assert enabled_layers(app) == ["hero_B"]
+    assert "🚫" in jackets.text()
+    assert "Куртки" in workspace.undo_label
+    wait_until(lambda: len(app.preview._frames) == 4)
+
+    QTest.mouseClick(jackets, Qt.MouseButton.LeftButton)
+    assert enabled_layers(app) == ["hero_B", "hero_J", "hero_J2"]
+    workspace.set_node_enabled(NodePath(0, 1), False)
+    QTest.mouseClick(jackets, Qt.MouseButton.LeftButton)
+    assert enabled_layers(app) == ["hero_B"]
+    workspace.undo()  # повертає саме те, що було, а не показує все
+    assert enabled_layers(app) == ["hero_B", "hero_J2"]
+
+    workspace.add_animation("порожня")
+    assert not jackets.isEnabled()
+    workspace.set_switches([])
+    assert app.window.findChild(SwitchBar)._toolbar.actions() == []
+
+
+def test_switches_are_edited_in_a_table(app, monkeypatch):
+    app.add_ready_animation()
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+
+    def fill(dialog):
+        table = dialog._table
+        assert table.rowCount() == 1  # порожній рядок, щоб одразу писати
+        table.item(0, 0).setText("Куртки")
+        dialog.accept()
+        assert len(warnings) == 1 and dialog.result() == 0
+        table.item(0, 1).setText(" _J, _j2,, _J ")
+        assert table.item(0, 2).text() == "1: hero_J"
+        dialog._add_and_edit()
+        table.item(1, 1).setText("hero")
+        assert table.item(1, 2).text() == "2: hero_B, hero_J"
+        dialog._add_row()  # порожній рядок не заважає і не зберігається
+        table.verticalHeader().moveSection(1, 0)
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(SwitchesDialog, "exec", fill)
+    app.click("Перемикачі шарів")
+    expected = (LayerSwitch("hero", ("hero",)), LayerSwitch("Куртки", ("_J", "_j2")))
+    assert app.workspace.project.switches == expected
+
+    def delete_first(dialog):
+        dialog._table.selectRow(0)
+        dialog._delete_selected()
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(SwitchesDialog, "exec", delete_first)
+    app.click("Змінити…")
+    assert app.workspace.project.switches == expected[1:]
 
 
 def test_switching_animations_restores_each_ones_settings(app):

@@ -17,6 +17,7 @@ from .dialogs.styles import StylesDialog
 from .helpers import make_button
 from .layer_tree import LayerTree
 from .setting_text import describe_deviations, node_title
+from .switch_bar import SwitchBar
 
 
 class LayersPanel(QWidget):
@@ -73,6 +74,8 @@ class LayersPanel(QWidget):
                 text_color="black",
             )
         )
+        if not background:
+            layout.addWidget(SwitchBar(workspace))
         layout.addLayout(warning_row)
         layout.addWidget(order)
         layout.addWidget(self._tree)

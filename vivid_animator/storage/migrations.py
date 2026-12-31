@@ -11,7 +11,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 class UnsupportedSchemaError(Exception):
@@ -240,6 +240,11 @@ def _from_10_to_11(old: Raw) -> Raw:
     return {**converted, "schema_version": 11}
 
 
+def _from_11_to_12(old: Raw) -> Raw:
+    """З'являються перемикачі шарів."""
+    return {**old, "schema_version": 12, "switches": []}
+
+
 def _convert_objects(old: Raw, convert: Callable[[Raw], Raw]) -> Raw:
     """Перетворює об'єкти всіх анімацій та їхніх фонів (фони є з формату 8)."""
 
@@ -266,4 +271,5 @@ _MIGRATIONS = {
     8: _from_8_to_9,
     9: _from_9_to_10,
     10: _from_10_to_11,
+    11: _from_11_to_12,
 }

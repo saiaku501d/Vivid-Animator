@@ -236,6 +236,14 @@ class SortingRule:
 
 
 @dataclass(frozen=True)
+class LayerSwitch:
+    """Шари, видимість яких перемикають однією дією, напр. увесь верхній одяг."""
+
+    name: str
+    patterns: tuple[str, ...]  # що вважається збігом, див. `core/switches.py`
+
+
+@dataclass(frozen=True)
 class TagGroup:
     """Папка теґів. Без назви – теґи поза папками: така група завжди одна й остання."""
 
@@ -256,6 +264,7 @@ class Project:
     naming_rules: Mapping[str, str] = field(default_factory=dict)  # підписи до частин назв шарів
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
     styles: tuple[Style, ...] = ()
+    switches: tuple[LayerSwitch, ...] = ()
 
     @property
     def tags(self) -> tuple[str, ...]:

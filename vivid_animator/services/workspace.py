@@ -13,7 +13,7 @@ from typing import Any
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from ..core import edits, styles
+from ..core import edits, styles, switches
 from ..core.catalog import (
     CatalogCache,
     Source,
@@ -25,6 +25,7 @@ from ..core.detection import detect_layers
 from ..core.edits import EditError, Items, NodePath
 from ..core.history import Entry, History, Snapshot
 from ..core.model import (
+    DEFAULT_NAMING,
     MAX_FRAMES,
     Alignment,
     Animation,
@@ -33,6 +34,7 @@ from ..core.model import (
     FileNaming,
     GameVersion,
     Layer,
+    LayerSwitch,
     Location,
     Project,
     Session,
@@ -471,6 +473,24 @@ class Workspace(QObject):
 
     def set_sorting_rules(self, rules: tuple[SortingRule, ...]) -> None:
         self._commit("Правила сортування", edits.set_sorting_rules(self._project, rules))
+
+    # --- Перемикачі шарів ---
+
+    @property
+    def naming(self) -> FileNaming:
+        """За якими правилами читати назви шарів вибраної анімації."""
+        return self.version.naming if self.version else DEFAULT_NAMING
+
+    def set_switches(self, new: Sequence[LayerSwitch]) -> None:
+        self._commit("Перелік перемикачів", switches.set_switches(self._project, new))
+
+    def flip_switch(self, switch: LayerSwitch) -> None:
+        """Ховає або показує шари анімації з переліку."""
+        self._edit_objects(
+            f"Видимість «{switch.name}»",
+            lambda objects: switches.flip(objects, switch, self.naming),
+            background=False,
+        )
 
     # --- Стилі ---
 

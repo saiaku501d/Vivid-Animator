@@ -18,6 +18,7 @@ from ..core.model import (
     GameVersion,
     Layer,
     LayerSettings,
+    LayerSwitch,
     Location,
     Project,
     Session,
@@ -41,6 +42,7 @@ def encode(document: Document) -> Raw:
         "naming_rules": dict(project.naming_rules),
         "sorting_rules": [asdict(rule) for rule in project.sorting_rules],
         "styles": [asdict(style) for style in project.styles],
+        "switches": [asdict(switch) for switch in project.switches],
         "name_separator": project.name_separator,
         "folders": _encode_locations(project.folders),
         "tag_groups": [asdict(group) for group in project.tag_groups],
@@ -79,6 +81,9 @@ def decode(raw: Raw) -> Document:
         naming_rules=dict(raw["naming_rules"]),
         sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
         styles=tuple(_style(style) for style in raw["styles"]),
+        switches=tuple(
+            LayerSwitch(switch["name"], tuple(switch["patterns"])) for switch in raw["switches"]
+        ),
     )
     return Document(
         project=with_all_folders(project),

@@ -14,6 +14,7 @@ from vivid_animator.core.model import (
     GameVersion,
     Layer,
     LayerSettings,
+    LayerSwitch,
     Location,
     Project,
     Session,
@@ -79,6 +80,7 @@ DOCUMENT = Document(
         tag_groups=(TagGroup("Люди", ("Герой", "Аой")), TagGroup("", ("Ніде не вжитий",))),
         naming_rules={"_J": "куртка"},
         styles=(Style("s1", "Тіні", {"opacity": 60, "mirrored": False}, ("_S", "_shadow")),),
+        switches=(LayerSwitch("Одяг", ("_J", "hero_fx")),),
     ),
     Session("Інший", "v1", frozenset({Location("Інший", ("А",))}), Trimming(True, 2.0), 4),
 )
@@ -383,3 +385,11 @@ def test_tenth_format_is_upgraded(repository):
         del owner["objects"][0]["style_id"]
     write(repository, {**raw, "schema_version": 10})
     assert repository.load() == document
+
+
+def test_eleventh_format_is_upgraded(repository):
+    """Формат, що був до перемикачів шарів."""
+    raw = encode(Document())
+    del raw["switches"]
+    write(repository, {**raw, "schema_version": 11})
+    assert repository.load() == Document()

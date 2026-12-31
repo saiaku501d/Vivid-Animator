@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
-import re
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .catalog import SpriteCatalog, SpriteFile
@@ -18,7 +15,7 @@ from .model import (
     SpriteObject,
     Style,
 )
-from .naming import suffix_position
+from .naming import pattern_matcher, suffix_position
 from .styles import matching_style, with_style
 
 
@@ -50,7 +47,7 @@ def detect_layers(
 
     for obj in objects:
         excluded = [part.strip().lower() for part in obj.exclusions.split(",") if part.strip()]
-        matches_pattern = _pattern_matcher(obj.pattern)
+        matches_pattern = pattern_matcher(obj.pattern)
         layers = [
             layer for layer in obj.layers if not any(e in layer.key.lower() for e in excluded)
         ]
@@ -110,18 +107,6 @@ def is_visible_by_default(
 ) -> bool:
     index = _matching_rule(key, rules, naming)
     return True if index is None else rules[index].visible
-
-
-def _pattern_matcher(pattern: str) -> Callable[[str], bool]:
-    """Шаблон без `*`, `?` чи `[` – це початок назви, напр. скопійований з Vivid Inspector.
-
-    Коли назва містить папки, шаблон може описувати і весь шлях, і саму назву файлу.
-    """
-    pattern = pattern.lower()
-    if not any(char in pattern for char in "*?["):
-        pattern += "*"
-    match = re.compile(fnmatch.translate(pattern)).match
-    return lambda name: bool(match(name) or match(name.rpartition("/")[2]))
 
 
 def _sort_key(
