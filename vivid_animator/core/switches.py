@@ -10,22 +10,38 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from .edits import NodePath, Objects
-from .model import DEFAULT_NAMING, FileNaming, LayerSwitch, Project
+from .model import DEFAULT_NAMING, FileNaming, LayerSwitch, NameMatch, NameRule, Project
 from .naming import pattern_matcher, suffix_position
 
 
-def matches(key: str, switch: LayerSwitch, naming: FileNaming = DEFAULT_NAMING) -> bool:
-    """Чи є в переліку початок назви шару, її суфікс або шаблон з `*`."""
-    return any(_matches(key, pattern, naming) for pattern in switch.patterns)
+def matches(key: str, rule: NameRule, naming: FileNaming = DEFAULT_NAMING) -> bool:
+    """Чи відповідає назва шару умові. Регістр не важить."""
+    name, text = key.lower(), rule.text.lower()
+    if rule.match is NameMatch.START:
+        return name.startswith(text) or name.rpartition("/")[2].startswith(text)
+    if rule.match is NameMatch.CONTAINS:
+        return text in name
+    if rule.match is NameMatch.WILDCARD:
+        return pattern_matcher(text)(name)
+    return _has_suffix(key, rule.text, naming)
 
 
-def _matches(key: str, pattern: str, naming: FileNaming) -> bool:
-    if pattern_matcher(pattern)(key.lower()):
+def _has_suffix(key: str, text: str, naming: FileNaming) -> bool:
+    """Розділювач на початку тексту можна не писати: "J" – це те саме, що "_J"."""
+    separators = f"{naming.separators}/"
+    if text[0] in separators:
+        return suffix_position(key, text, naming) is not None
+    if any(suffix_position(key, char + text, naming) is not None for char in separators):
         return True
-    # Суфіксом є лише те, що починається з розділювача: інакше "fx" як початок назви
-    # знаходив би й "hero_sfx".
-    is_suffix = pattern[0] in naming.separators
-    return is_suffix and suffix_position(key, pattern, naming) is not None
+    position = suffix_position(key, text, naming)
+    return naming.split_camel_case and position is not None and key[position].isupper()
+
+
+def matching_rule(
+    key: str, switch: LayerSwitch, naming: FileNaming = DEFAULT_NAMING
+) -> NameRule | None:
+    """Перша з умов перемикача, якій відповідає шар; None – перемикач його не стосується."""
+    return next((rule for rule in switch.rules if matches(key, rule, naming)), None)
 
 
 def switched_layers(
@@ -35,7 +51,18 @@ def switched_layers(
         NodePath(i, j)
         for i, obj in enumerate(objects)
         for j, layer in enumerate(obj.layers)
-        if matches(layer.key, switch, naming)
+        if matching_rule(layer.key, switch, naming)
+    ]
+
+
+def suggested_rules(key: str, naming: FileNaming = DEFAULT_NAMING) -> list[NameRule]:
+    """Умови, під які підходить шар, щоб не набирати їх: його суфікс і початки назви."""
+    borders = [i for i in range(1, len(key)) if key[i] in naming.separators]
+    starts = [key[:border] for border in borders] + [key]
+    suffixes = [key[borders[-1] :]] if borders and len(key) > borders[-1] + 1 else []
+    return [
+        *(NameRule(NameMatch.SUFFIX, suffix) for suffix in suffixes),
+        *(NameRule(NameMatch.START, start) for start in reversed(starts)),
     ]
 
 
@@ -49,13 +76,17 @@ def flip(objects: Objects, switch: LayerSwitch, naming: FileNaming = DEFAULT_NAM
     Стан у всіх стає однаковим: якби кожен шар змінював свій на протилежний, приховане
     раніше вручну з'являлося б саме тоді, коли решту ховають.
     """
-    found = set(switched_layers(objects, switch, naming))
-    enabled = not any_enabled(objects, found)
+    found = switched_layers(objects, switch, naming)
+    return set_enabled(objects, found, not any_enabled(objects, found))
+
+
+def set_enabled(objects: Objects, paths: Iterable[NodePath], enabled: bool) -> Objects:
+    changed = set(paths)
     return tuple(
         replace(
             obj,
             layers=tuple(
-                replace(layer, enabled=enabled) if NodePath(i, j) in found else layer
+                replace(layer, enabled=enabled) if NodePath(i, j) in changed else layer
                 for j, layer in enumerate(obj.layers)
             ),
         )

@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from ..core.model import NO_BACKGROUND
 from ..core.naming import BACKGROUND_TYPES
+from ..services.preview import PreviewService
 from ..services.workspace import Workspace
 from .counter_box import CounterBox
 from .helpers import make_button, showing_edit_errors
@@ -27,7 +28,7 @@ from .layers_panel import LayersPanel
 
 
 class BackgroundPanel(QWidget):
-    def __init__(self, workspace: Workspace):
+    def __init__(self, workspace: Workspace, preview: PreviewService):
         super().__init__()
         self._workspace = workspace
         update = workspace.update_background
@@ -79,7 +80,7 @@ class BackgroundPanel(QWidget):
         form.addRow("Папка фонів:", folder_row)
         form.addRow("Масштаб і зсув:", place_row)
 
-        self.layers = LayersPanel(workspace, background=True)
+        self.layers = LayersPanel(workspace, preview, background=True)
         self._add_files = make_button(
             "🖼️ Файли…",
             self._choose_files,

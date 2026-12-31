@@ -8,6 +8,7 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QTabWidget
 
 from ..core.model import NO_BACKGROUND
+from ..services.preview import PreviewService
 from ..services.workspace import Workspace
 from .background_panel import BackgroundPanel
 from .layers_panel import LayersPanel
@@ -16,11 +17,11 @@ from .layers_panel import LayersPanel
 class ObjectsTabs(QTabWidget):
     layer_selected = pyqtSignal(object, bool)  # ключ шару або None, чи це шар фону
 
-    def __init__(self, workspace: Workspace):
+    def __init__(self, workspace: Workspace, preview: PreviewService):
         super().__init__()
         self._workspace = workspace
-        background = BackgroundPanel(workspace)
-        self._panels = (LayersPanel(workspace), background.layers)
+        background = BackgroundPanel(workspace, preview)
+        self._panels = (LayersPanel(workspace, preview), background.layers)
         self.addTab(self._panels[0], "📦 Об'єкти та шари")
         self.addTab(background, "")
         for index, panel in enumerate(self._panels):

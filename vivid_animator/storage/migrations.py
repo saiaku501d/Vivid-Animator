@@ -11,7 +11,7 @@ from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 class UnsupportedSchemaError(Exception):
@@ -245,6 +245,30 @@ def _from_11_to_12(old: Raw) -> Raw:
     return {**old, "schema_version": 12, "switches": []}
 
 
+def _from_12_to_13(old: Raw) -> Raw:
+    """Умови перемикачів отримують явний тип; раніше його визначали зірочки й розділювач."""
+
+    def convert(pattern: str) -> Raw:
+        inner = pattern.strip("*")
+        if inner and not any(char in inner for char in "*?["):
+            if pattern == f"*{inner}*":
+                return {"match": "contains", "text": inner}
+            if pattern == f"{inner}*":
+                return {"match": "start", "text": inner}
+            if pattern == inner:
+                return {"match": "start" if inner[0].isalnum() else "suffix", "text": inner}
+        return {"match": "wildcard", "text": pattern}
+
+    return {
+        **old,
+        "schema_version": 13,
+        "switches": [
+            {"name": switch["name"], "rules": [convert(p) for p in switch["patterns"]]}
+            for switch in old["switches"]
+        ],
+    }
+
+
 def _convert_objects(old: Raw, convert: Callable[[Raw], Raw]) -> Raw:
     """Перетворює об'єкти всіх анімацій та їхніх фонів (фони є з формату 8)."""
 
@@ -272,4 +296,5 @@ _MIGRATIONS = {
     9: _from_9_to_10,
     10: _from_10_to_11,
     11: _from_11_to_12,
+    12: _from_12_to_13,
 }

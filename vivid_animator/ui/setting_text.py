@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ..core.model import Layer, SpriteObject
+from ..core.model import Layer, NameMatch, NameRule, SpriteObject
 
 _LABELS = {
     "mirrored": "відзеркалення",
@@ -17,6 +17,23 @@ _LABELS = {
     "offset_y": "зсув Y",
     "opacity": "прозорість",
 }
+
+
+_RULES = {
+    NameMatch.START: "починається з",
+    NameMatch.SUFFIX: "має суфікс",
+    NameMatch.CONTAINS: "містить",
+    NameMatch.WILDCARD: "за шаблоном",
+}
+
+
+def match_title(match: NameMatch) -> str:
+    """Початок фрази «шар, назва якого …»."""
+    return _RULES[match]
+
+
+def describe_rule(rule: NameRule) -> str:
+    return f"{match_title(rule.match)} {rule.text}"
 
 
 def node_title(node: SpriteObject | Layer) -> str:

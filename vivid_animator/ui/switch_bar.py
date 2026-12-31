@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 
 from PyQt6.QtCore import Qt
@@ -9,18 +10,23 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QHBoxLayout, QToolBar, QWidget
 
 from ..core.model import LayerSwitch
-from ..core.switches import any_enabled, switched_layers
+from ..core.rendering import Highlight
+from ..core.switches import any_enabled, set_enabled, switched_layers
+from ..services.preview import PreviewService
 from ..services.workspace import Workspace
+from .dialog_preview import DialogPreview, attach_preview
 from .dialogs.switches import SwitchesDialog
 from .helpers import make_button
+from .setting_text import describe_rule
 
 _MAX_LISTED = 20
 
 
 class SwitchBar(QWidget):
-    def __init__(self, workspace: Workspace):
+    def __init__(self, workspace: Workspace, preview: PreviewService):
         super().__init__()
         self._workspace = workspace
+        self._preview = preview
         # Кнопки, що не вміщуються, панель сама ховає під «»», тож вікно вони не розширюють.
         self._toolbar = QToolBar()
         self._toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
@@ -62,7 +68,8 @@ class SwitchBar(QWidget):
         action.setText(f"{'👁️' if visible or not paths else '🚫'} {name}")
         action.setEnabled(bool(paths))
         if not paths:
-            action.setToolTip(f"В анімації немає шарів: {', '.join(switch.patterns)}")
+            rules = "\n".join(f"• {describe_rule(rule)}" for rule in switch.rules)
+            action.setToolTip(f"В анімації немає шарів, назва яких:\n{rules}")
             return
         names = [objects[path.object].layers[path.layer].name for path in paths]
         hidden = len(names) - _MAX_LISTED
@@ -75,8 +82,24 @@ class SwitchBar(QWidget):
 
     def _edit_switches(self) -> None:
         workspace = self._workspace
-        animation = workspace.animation
-        keys = [layer.key for obj in animation.objects for layer in obj.layers]
-        dialog = SwitchesDialog(self, workspace.project.switches, keys, workspace.naming)
+        animation, naming, project = workspace.animation, workspace.naming, workspace.project
+        dialog = SwitchesDialog(
+            self, project.switches, animation.objects, naming, project.naming_rules
+        )
+        preview = DialogPreview(workspace, self._preview, "🚫 Показати, як буде без них")
+
+        def show() -> None:
+            objects = animation.objects
+            paths = switched_layers(objects, dialog.current, naming)
+            hide = preview.option.isChecked()
+            keys = (objects[path.object].layers[path.layer].key.lower() for path in paths)
+            preview.show_animation(
+                # Приховані зараз теж показуються, інакше їх не було б видно серед задіяних.
+                replace(animation, objects=set_enabled(objects, paths, not hide)),
+                Highlight(frozenset(keys), dialog.selected_key),
+                "" if hide else "Червоним підфарбовано шари, які перемикає ця кнопка.",
+            )
+
+        attach_preview(dialog, preview, show)
         if dialog.exec():
             workspace.set_switches(dialog.switches())

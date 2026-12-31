@@ -5,14 +5,18 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import replace
 
-from PyQt6.QtWidgets import QDialog, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import QDialog, QFormLayout, QLabel, QLineEdit, QMessageBox
 
 from ...core.model import Style
+from ..dialog_preview import main_column
 from ..helpers import dialog_buttons
 from .settings_form import StyleForm
 
 
 class StyleDialog(QDialog):
+    changed = pyqtSignal()
+
     def __init__(self, parent, style: Style, *, taken: Collection[str] = ()):
         """`taken` – назви інших стилів."""
         super().__init__(parent)
@@ -40,11 +44,13 @@ class StyleDialog(QDialog):
         hint.setWordWrap(True)
         hint.setStyleSheet("color: gray;")
 
-        layout = QVBoxLayout(self)
+        layout = main_column(self)
         layout.addLayout(form)
         layout.addWidget(hint)
         layout.addWidget(self._form)
+        layout.addStretch()
         layout.addWidget(dialog_buttons(self))
+        self._form.changed.connect(self.changed)
 
     def result_style(self) -> Style:
         suffixes = (part.strip() for part in self._suffixes.text().split(","))

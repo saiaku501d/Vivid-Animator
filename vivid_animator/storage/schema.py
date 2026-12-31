@@ -20,6 +20,8 @@ from ..core.model import (
     LayerSettings,
     LayerSwitch,
     Location,
+    NameMatch,
+    NameRule,
     Project,
     Session,
     SortingRule,
@@ -81,9 +83,7 @@ def decode(raw: Raw) -> Document:
         naming_rules=dict(raw["naming_rules"]),
         sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
         styles=tuple(_style(style) for style in raw["styles"]),
-        switches=tuple(
-            LayerSwitch(switch["name"], tuple(switch["patterns"])) for switch in raw["switches"]
-        ),
+        switches=tuple(_switch(switch) for switch in raw["switches"]),
     )
     return Document(
         project=with_all_folders(project),
@@ -168,6 +168,11 @@ def _layer(raw: Raw) -> Layer:
 def _style(raw: Raw) -> Style:
     _check_settings(raw["settings"])
     return Style(**{**raw, "suffixes": tuple(raw["suffixes"])})
+
+
+def _switch(raw: Raw) -> LayerSwitch:
+    rules = (NameRule(NameMatch(rule["match"]), rule["text"]) for rule in raw["rules"])
+    return LayerSwitch(raw["name"], tuple(rules))
 
 
 def _check_settings(settings: Raw) -> None:

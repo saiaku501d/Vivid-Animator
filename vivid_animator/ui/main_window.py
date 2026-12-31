@@ -34,7 +34,7 @@ class MainWindow(QMainWindow):
         for source in (workspace, preview, exporter):
             source.message.connect(self._log.append)
 
-        objects = ObjectsTabs(workspace)
+        objects = ObjectsTabs(workspace, preview)
         preview_panel = PreviewPanel(workspace, preview)
         objects.layer_selected.connect(preview_panel.set_selected_layer)
         export_bar = ExportBar(workspace, exporter)
@@ -57,7 +57,11 @@ class MainWindow(QMainWindow):
         columns = QSplitter()
         columns.setContentsMargins(9, 9, 9, 9)
         columns.setChildrenCollapsible(False)
-        widths = {AnimationsPanel(workspace, exporter): 3, center_column: 4, right_column: 4}
+        widths = {
+            AnimationsPanel(workspace, exporter, preview): 3,
+            center_column: 4,
+            right_column: 4,
+        }
         for index, (column, width) in enumerate(widths.items()):
             columns.addWidget(column)
             columns.setStretchFactor(index, width)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
@@ -31,6 +32,18 @@ FREE_SPACE = {
 }
 # Pillow повідомляє про пошкоджені файли різними типами винятків.
 READ_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
+
+
+@dataclass(frozen=True)
+class Highlight:
+    """Які шари виділити. Ключі – малими літерами, як у `RenderLayer`."""
+
+    tinted: frozenset[str] = frozenset()  # підфарбувати
+    outlined: str | None = None  # повідомити межі шару, щоб довкола намалювали рамку
+    background: bool = False  # йдеться про шари фону, а не самої анімації
+
+
+NO_HIGHLIGHT = Highlight()
 
 
 class Cancelled(Exception):
@@ -89,8 +102,8 @@ def render_frames(
     cache: ImageCache,
     *,
     alignment: Alignment = Alignment.BOTTOM,
-    highlight_key: str | None = None,
-    on_highlighted: Callable[[int, Area], None] = lambda index, area: None,
+    highlight: Highlight = NO_HIGHLIGHT,
+    on_outlined: Callable[[int, Area], None] = lambda index, area: None,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
 ) -> list[Image.Image | None]:
@@ -99,8 +112,8 @@ def render_frames(
     Полотно спільне для всіх кадрів і вміщує найбільший шар. Шари
     розміщуються за `alignment`, а зміщення відраховується від цього положення.
 
-    `on_highlighted` отримує місце кадру в `frames` і межі виділеного шару на полотні
-    щоразу, коли його намальовано; вони можуть виходити за полотно.
+    `on_outlined` отримує місце кадру в `frames` і межі шару `highlight.outlined` на
+    полотні щоразу, коли його намальовано; вони можуть виходити за полотно.
     """
     broken: set[Path] = set()
     left, top = FREE_SPACE[alignment]
@@ -144,14 +157,13 @@ def render_frames(
                 continue
             if canvas is None:
                 canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-            highlighted = layer.key == highlight_key
-            area = drawn_area(image, layer) if highlighted else None
-            image = prepare(image, layer, highlighted=highlighted)
+            area = drawn_area(image, layer) if layer.key == highlight.outlined else None
+            image = prepare(image, layer, tinted=layer.key in highlight.tinted)
             x = (width - image.width) * left // 2 + layer.settings.offset_x
             y = (height - image.height) * top // 2 + layer.settings.offset_y
             _composite(canvas, image, x, y)
             if area is not None:
-                on_highlighted(index, shifted(area, x, y))
+                on_outlined(index, shifted(area, x, y))
         result.append(canvas)
     return result
 
@@ -168,7 +180,7 @@ def shifted(area: Area, x: int, y: int) -> Area:
     return area[0] + x, area[1] + y, area[2] + x, area[3] + y
 
 
-def prepare(image: Image.Image, layer: RenderLayer, *, highlighted: bool) -> Image.Image:
+def prepare(image: Image.Image, layer: RenderLayer, *, tinted: bool) -> Image.Image:
     """Застосовує налаштування шару, крім зміщення. Саме `image` не змінюється."""
     opacity = layer.settings.opacity
     if opacity < 100:
@@ -177,7 +189,7 @@ def prepare(image: Image.Image, layer: RenderLayer, *, highlighted: bool) -> Ima
         image.putalpha(alpha)
     if layer.settings.mirrored:
         image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-    if highlighted:
+    if tinted:
         tint = Image.new("RGB", image.size, _HIGHLIGHT_COLOR)
         tint.putalpha(image.getchannel("A"))
         image = Image.blend(image, tint, _HIGHLIGHT_STRENGTH)

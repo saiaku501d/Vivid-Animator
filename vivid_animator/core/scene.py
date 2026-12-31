@@ -17,9 +17,11 @@ from .catalog import SpriteCatalog
 from .model import FULL_SIZE, Alignment, Animation, Trimming
 from .rendering import (
     FREE_SPACE,
+    NO_HIGHLIGHT,
     READ_ERRORS,
     Area,
     Cancelled,
+    Highlight,
     ImageCache,
     Size,
     drawn_area,
@@ -74,37 +76,36 @@ def render_scene(
     frames: Sequence[int],
     cache: ImageCache,
     *,
-    highlight_key: str | None = None,
-    highlight_background: bool = False,
-    on_highlighted: Callable[[int, Area], None] = lambda index, area: None,
+    highlight: Highlight = NO_HIGHLIGHT,
+    on_outlined: Callable[[int, Area], None] = lambda index, area: None,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
 ) -> list[Image.Image | None]:
     """Малює кадри `frames`. Кадр, на якому нічого не видно, повертається як None.
 
-    Виділяється шар `highlight_key` анімації або, якщо `highlight_background`, її фону.
-    `on_highlighted` отримує місце кадру в `frames` і межі цього шару на готовому кадрі.
+    `on_outlined` отримує місце кадру в `frames` і межі шару `highlight.outlined` на
+    готовому кадрі.
     """
-    highlighted: list[tuple[int, Area]] = []
+    outlined: list[tuple[int, Area]] = []
     images = render_frames(
         scene.layers,
         frames,
         scene.catalog,
         cache,
         alignment=scene.alignment,
-        highlight_key=None if highlight_background else highlight_key,
-        on_highlighted=lambda index, area: highlighted.append((index, area)),
+        highlight=NO_HIGHLIGHT if highlight.background else highlight,
+        on_outlined=lambda index, area: outlined.append((index, area)),
         is_cancelled=is_cancelled,
         on_warning=on_warning,
     )
     area = trim_area(images, scene.trimming)
     left, top = area[:2] if area else (0, 0)
-    for index, found in highlighted:
-        on_highlighted(index, shifted(found, -left, -top))
+    for index, found in outlined:
+        on_outlined(index, shifted(found, -left, -top))
     painter = None
     if scene.backdrop is not None:
         painter = _BackdropPainter(scene.backdrop, scene.alignment, cache, on_warning)
-        painter.highlight_key = highlight_key if highlight_background else None
+        painter.highlight = highlight if highlight.background else NO_HIGHLIGHT
         canvas = next((image.size for image in images if image is not None), None)
         canvas = canvas or painter.own_size(frames)
         if canvas is None:
@@ -121,7 +122,7 @@ def render_scene(
         if painter:
             backdrop, found_areas = painter.paint(frame)
             for found in found_areas:
-                on_highlighted(index, found)
+                on_outlined(index, found)
         if image is not None and backdrop is not None:
             image = Image.alpha_composite(backdrop, image)
         result.append(image or backdrop)
@@ -135,7 +136,7 @@ class _BackdropPainter:
     навколо тієї самої точки.
     """
 
-    highlight_key: str | None = None
+    highlight: Highlight = NO_HIGHLIGHT
 
     def __init__(
         self,
@@ -164,7 +165,7 @@ class _BackdropPainter:
         return (max(s[0] for s in sizes), max(s[1] for s in sizes)) if sizes else None
 
     def paint(self, frame: int) -> tuple[Image.Image | None, list[Area]]:
-        """Зображення (None – на кадрі фону немає) і межі виділеного шару на ньому.
+        """Зображення (None – на кадрі фону немає) і межі шару `highlight.outlined` на ньому.
 
         Зображення спільне для кадрів: змінювати його не можна.
         """
@@ -188,16 +189,18 @@ class _BackdropPainter:
         if not color and not any(image for _, image in images):
             return None, []
         left, top, right, bottom = self._area
-        highlighted_areas = []
+        outlined = []
         result = Image.new("RGBA", (right - left, bottom - top), color or (0, 0, 0, 0))
         for layer, image in images:
             if image is not None:
-                highlighted = layer.key == self.highlight_key
                 place = self._place(image, layer)
-                self._draw(result, prepare(image, layer, highlighted=highlighted), place)
-                if highlighted and (drawn := drawn_area(image, layer)):
-                    highlighted_areas.append(_scaled_area(drawn, image.size, place))
-        return result, highlighted_areas
+                self._draw(
+                    result, prepare(image, layer, tinted=layer.key in self.highlight.tinted), place
+                )
+                is_outlined = layer.key == self.highlight.outlined
+                if is_outlined and (drawn := drawn_area(image, layer)):
+                    outlined.append(_scaled_area(drawn, image.size, place))
+        return result, outlined
 
     def _place(self, image: Image.Image, layer: RenderLayer) -> Area:
         """Де на готовому кадрі має бути все зображення шару."""

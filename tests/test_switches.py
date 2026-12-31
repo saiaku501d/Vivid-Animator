@@ -3,12 +3,27 @@
 import pytest
 
 from vivid_animator.core.edits import NodePath
-from vivid_animator.core.model import FileNaming, Layer, LayerSwitch, SpriteObject
-from vivid_animator.core.switches import flip, matches, switched_layers
+from vivid_animator.core.model import (
+    FileNaming,
+    Layer,
+    LayerSwitch,
+    NameMatch,
+    NameRule,
+    SpriteObject,
+)
+from vivid_animator.core.switches import (
+    flip,
+    matches,
+    matching_rule,
+    suggested_rules,
+    switched_layers,
+)
+
+START, SUFFIX, CONTAINS, WILDCARD = NameMatch
 
 
-def switch(*patterns):
-    return LayerSwitch("Перемикач", patterns)
+def switch(*suffixes):
+    return LayerSwitch("Перемикач", tuple(NameRule(SUFFIX, text) for text in suffixes))
 
 
 def objects(*groups):
@@ -27,30 +42,56 @@ def objects(*groups):
 
 
 @pytest.mark.parametrize(
-    ("pattern", "key", "expected"),
+    ("match", "text", "key", "expected"),
     [
-        ("hero_fx", "hero_fx_spark", True),  # початок назви
-        ("HERO_FX", "hero_fxSmoke", True),
-        ("hero_fx", "old_hero_fx_spark", False),
-        ("_J", "hero_J", True),  # суфікс
-        ("_J", "hero_J2_over", True),
-        ("_J", "hero_Jump", False),
-        ("fx", "hero_sfx", False),  # без розділювача – лише початок
-        ("*fx*", "hero_fx_spark", True),
-        ("*fx", "hero_fx_spark", False),
-        ("fx", "effects/fx_spark", True),  # папка – частина назви
-        ("*", "anything", True),
+        (START, "hero_fx", "hero_fx_spark", True),
+        (START, "HERO_FX", "hero_fxSmoke", True),
+        (START, "hero_fx", "old_hero_fx_spark", False),
+        (START, "fx", "effects/fx_spark", True),  # папка – частина назви
+        (SUFFIX, "_J", "hero_J", True),
+        (SUFFIX, "J", "hero_J", True),  # розділювач можна не писати
+        (SUFFIX, "J", "hero_J2_over", True),
+        (SUFFIX, "J", "hero_Jump", False),
+        (SUFFIX, "fx", "hero_sfx", False),
+        (CONTAINS, "fx", "hero_sfx_1", True),
+        (CONTAINS, "*", "hero", False),  # тут зірочка – звичайний символ
+        (WILDCARD, "hero*_B?", "hero_run_B2", True),
+        (WILDCARD, "*fx", "hero_fx_spark", False),
+        (WILDCARD, "*", "anything", True),
     ],
 )
-def test_pattern_is_a_beginning_a_suffix_or_a_wildcard(pattern, key, expected):
-    assert matches(key, switch(pattern)) == expected
-    assert matches(key, switch("nothing", pattern)) == expected
+def test_kinds_of_rules(match, text, key, expected):
+    assert matches(key, NameRule(match, text)) == expected
 
 
-def test_suffix_starts_with_a_separator_of_the_version():
+def test_suffix_follows_naming_rules_of_the_version():
     hyphens = FileNaming(separators="-")
-    assert matches("hero-J-over", switch("-J"), hyphens)
-    assert not matches("hero_J_over", switch("_J"), hyphens)
+    assert matches("hero-J-over", NameRule(SUFFIX, "J"), hyphens)
+    assert not matches("hero_J_over", NameRule(SUFFIX, "J"), hyphens)
+    camel = FileNaming(split_camel_case=True)
+    assert matches("heroArmLeft", NameRule(SUFFIX, "Arm"), camel)
+    assert not matches("charmLeft", NameRule(SUFFIX, "Arm"), camel)
+
+
+def test_one_matching_rule_is_enough():
+    rules = NameRule(START, "mob"), NameRule(SUFFIX, "J")
+    both = LayerSwitch("", rules)
+    assert matching_rule("hero_J", both) == rules[1]
+    assert matching_rule("mob_J", both) == rules[0]
+    assert matching_rule("hero_B", both) is None
+
+
+def test_suggested_rules_match_their_layer():
+    rules = suggested_rules("hero_run_J")
+    assert rules == [
+        NameRule(SUFFIX, "_J"),
+        NameRule(START, "hero_run_J"),
+        NameRule(START, "hero_run"),
+        NameRule(START, "hero"),
+    ]
+    assert all(matches("hero_run_J", rule) for rule in rules)
+    assert suggested_rules("hero") == [NameRule(START, "hero")]
+    assert suggested_rules("hero_") == [NameRule(START, "hero_"), NameRule(START, "hero")]
 
 
 def test_flip_hides_all_then_shows_all():

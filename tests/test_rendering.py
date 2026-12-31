@@ -4,10 +4,11 @@ from PIL import Image
 from vivid_animator.core import timeline
 from vivid_animator.core.catalog import SpriteCatalog
 from vivid_animator.core.model import Alignment, Animation, Layer, LayerSettings, SpriteObject
-from vivid_animator.core.rendering import Cancelled, ImageCache, render_frames
+from vivid_animator.core.rendering import Cancelled, Highlight, ImageCache, render_frames
 from vivid_animator.core.timeline import RenderLayer, coverage, parse_frame_range, source_file
 
 RED, BLUE, EMPTY = (255, 0, 0, 255), (0, 0, 255, 255), (0, 0, 0, 0)
+X = Highlight(frozenset({"x"}), "x")
 
 
 def render(game, layers, frames=(0,), **options):
@@ -145,11 +146,11 @@ def test_opacity_mirror_and_highlight(game):
 
     (image,) = render(game, [layer("x", opacity=50, mirrored=True)])
     assert [image.getpixel((x, 0)) for x in (0, 1)] == [EMPTY, (0, 0, 255, 127)]
-    (image,) = render(game, [layer("x")], highlight_key="x")
+    (image,) = render(game, [layer("x")], highlight=X)
     assert image.getpixel((0, 0))[0] > 100
 
 
-def test_highlighted_area_ignores_empty_edges_and_opacity(game):
+def test_outlined_area_ignores_empty_edges_and_opacity(game):
     game("x", 1, size=(10, 10), color=EMPTY)
     path = next(game.root.iterdir())
     source = Image.new("RGBA", (10, 10), EMPTY)
@@ -161,8 +162,8 @@ def test_highlighted_area_ignores_empty_edges_and_opacity(game):
         render(
             game,
             [layer("x", **settings)],
-            highlight_key="x",
-            on_highlighted=lambda index, area: found.append((index, area)),
+            highlight=X,
+            on_outlined=lambda index, area: found.append((index, area)),
         )
         return found
 
