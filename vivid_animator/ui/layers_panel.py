@@ -83,10 +83,8 @@ class LayersPanel(QWidget):
 
     @property
     def selected_key(self) -> str | None:
-        path = self._tree.selected_path()
-        if path is None or path.layer is None or self._workspace.animation is None:
-            return None
-        return self._objects()[path.object].layers[path.layer].key.lower()
+        layer = self._tree.selected_layer()
+        return layer.key.lower() if layer else None
 
     def refresh(self) -> None:
         workspace = self._workspace

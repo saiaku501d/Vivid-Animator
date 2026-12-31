@@ -284,6 +284,24 @@ def test_selected_layer_is_highlighted_and_selection_survives_edits(app):
     assert app.tree.selected_path() is None
 
 
+def test_leaving_an_animation_with_a_selected_layer(app, game):
+    """Назву вибраного шару шукали в новій анімації, хоча дерево ще показувало стару."""
+    game("mob_A", 2)
+    app.add_ready_animation("mob", "mob*")
+    app.add_ready_animation("hero", "hero*")
+    selected = []
+    app.tabs.layer_selected.connect(lambda key, in_background: selected.append(key))
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(1))
+    assert selected == ["hero_j"]
+
+    app.workspace.select_animation(app.id_of("mob"))  # другого шару там немає
+    app.workspace.select_animation(app.id_of("hero"))
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(0))
+    app.workspace.select_animation(app.id_of("mob"))  # а перший є, але інший
+    app.workspace.select_animation(None)
+    assert selected == ["hero_j", None, None, "hero_b", None, None]
+
+
 def test_selected_layer_is_outlined_where_it_appears(app, game):
     """Іскра: один піксель на двох кадрах із шести, до того ж закритий іншим шаром."""
     game("hero_A", 6, size=(8, 8))

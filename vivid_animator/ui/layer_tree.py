@@ -115,6 +115,13 @@ class LayerTree(DropTree):
         items = self.selectedItems()
         return self._path(items[0]) if items else None
 
+    def selected_layer(self) -> Layer | None:
+        """Вибраний шар із тих, що показано: проєкт міг уже змінитися."""
+        path = self.selected_path()
+        if path is None or path.layer is None:
+            return None
+        return _node(self._objects, path)
+
     def _collapsed_objects(self) -> list[SpriteObject]:
         return [
             obj

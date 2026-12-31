@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QTabWidget
 
@@ -21,9 +23,9 @@ class ObjectsTabs(QTabWidget):
         self._panels = (LayersPanel(workspace), background.layers)
         self.addTab(self._panels[0], "📦 Об'єкти та шари")
         self.addTab(background, "")
-        for panel in self._panels:
-            panel.layer_selected.connect(self._on_layer_selected)
-        self.currentChanged.connect(self._on_layer_selected)
+        for index, panel in enumerate(self._panels):
+            panel.layer_selected.connect(partial(self._on_layer_selected, index))
+        self.currentChanged.connect(self._emit_selected)
         workspace.changed.connect(self.refresh)
 
     def refresh(self) -> None:
@@ -32,7 +34,14 @@ class ObjectsTabs(QTabWidget):
         state = "" if background.is_empty else " (є)" if background.enabled else " (вимкнено)"
         self.setTabText(1, f"🖼️ Фон{state}")
 
-    def _on_layer_selected(self) -> None:
-        """Важить лише вибір на відкритій вкладці."""
-        index = self.currentIndex()
+    def _on_layer_selected(self, index: int, _key: str | None) -> None:
+        """Важить лише вибір на відкритій вкладці.
+
+        Вкладки оновлюються по черзі, тож на сигнал закритої відкрита ще може показувати
+        попередню анімацію.
+        """
+        if index == self.currentIndex():
+            self._emit_selected(index)
+
+    def _emit_selected(self, index: int) -> None:
         self.layer_selected.emit(self._panels[index].selected_key, index == 1)
