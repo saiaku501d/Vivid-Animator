@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QPoint, QRectF, Qt
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -66,7 +66,8 @@ from vivid_animator.ui.export_bar import ExportBar
 from vivid_animator.ui.layer_tree import LayerTree, plan_drop
 from vivid_animator.ui.main_window import MainWindow
 from vivid_animator.ui.objects_tabs import ObjectsTabs
-from vivid_animator.ui.preview_panel import PreviewPanel
+from vivid_animator.ui.outline import Outline, draw_outline
+from vivid_animator.ui.preview_panel import PreviewPanel, describe_numbers
 from vivid_animator.ui.tag_filter import TagFilter
 from vivid_animator.ui.tag_tree import group_drop_index, tag_drop_place
 
@@ -277,6 +278,87 @@ def test_selected_layer_is_highlighted_and_selection_survives_edits(app):
     assert app.tree.selected_path() == NodePath(0, 0)
     app.workspace.remove_node(NodePath(0, 0))
     assert app.tree.selected_path() is None
+
+
+def test_selected_layer_is_outlined_where_it_appears(app, game):
+    """Іскра: один піксель на двох кадрах із шести, до того ж закритий іншим шаром."""
+    game("hero_A", 6, size=(8, 8))
+    game("hero_spark", [2, 3], size=(8, 8), color=(0, 0, 0, 0))
+    for file in game_root(app).glob("hero_spark_*.png"):
+        image = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+        image.putpixel((5, 4), (255, 255, 255, 9))
+        image.save(file)
+    app.add_ready_animation()
+    workspace, preview = app.workspace, app.preview
+    names = app.layers()[0]
+    workspace.move_layer(NodePath(0, names.index("hero_spark")), 0, 0)
+    assert preview._appearance.text() == ""
+
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(0))
+    wait_until(lambda: preview._appearance.text() == "на кадрах 2–3")
+    preview._playback.stop()
+    assert [outline.present for outline in preview._outlines] == [
+        False,
+        False,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert all(outline.areas[0].getRect() == (5, 4, 1, 1) for outline in preview._outlines)
+
+    def red_line_near_spark():
+        picture = preview._picture.pixmap().toImage()
+        side = picture.width() / 8
+        row = round(4.5 * side)
+        colors = {
+            picture.pixelColor(x, row).name() for x in range(round(4 * side), picture.width())
+        }
+        return "#ff1744" in colors
+
+    preview._index = 2
+    preview._show_current()
+    assert red_line_near_spark()
+    preview._highlight.setChecked(False)
+    wait_until(lambda: preview._appearance.text() == "")
+    preview._playback.stop()
+    assert not red_line_near_spark()
+
+    preview._highlight.setChecked(True)
+    workspace.set_node_enabled(NodePath(0, 0), False)
+    wait_until(lambda: preview._appearance.text() == "приховано")
+    workspace.set_node_enabled(NodePath(0, 0), True)
+    own_settings(workspace, NodePath(0, 0), offset_x=50)
+    wait_until(lambda: preview._appearance.text() == "не видно ніде")
+    own_settings(workspace, NodePath(0, 0))
+    workspace.update_animation(single_frame=True, target_frame=0)
+    wait_until(lambda: preview._appearance.text() == "не видно на цьому кадрі")
+
+
+def test_outline_is_visible_around_a_pixel_and_at_the_edge():
+    def drawn(area, scale=1.0):
+        image = QImage(100, 100, QImage.Format.Format_RGB32)
+        image.fill(QColor("black"))
+        painter = QPainter(image)
+        draw_outline(painter, Outline([QRectF(*area)]), QRectF(0, 0, 100, 100), scale)
+        painter.end()
+        points = [(x, y) for x in range(100) for y in range(100)]
+        red = [point for point in points if image.pixelColor(*point).name() == "#ff1744"]
+        columns, rows = {x for x, _ in red}, {y for _, y in red}
+        return min(columns), min(rows), max(columns), max(rows)
+
+    for pixel in ((50, 50, 1, 1), (0, 0, 1, 1), (99, 99, 1, 1)):
+        left, top, right, bottom = drawn(pixel)
+        assert right - left >= 20 and bottom - top >= 20  # помітна довкола одного пікселя
+    assert drawn((5, 5, 1, 1), scale=10) == drawn((50, 50, 10, 10))
+    left, top, right, bottom = drawn((0, 0, 100, 100))
+    assert left >= 0 and top >= 0 and right <= 99 and bottom <= 99  # видно всі чотири боки
+
+
+def test_frame_numbers_are_described_briefly():
+    assert describe_numbers([4]) == "4"
+    assert describe_numbers([0, 3, 4, 5]) == "0, 3–5"
+    assert describe_numbers([0, 2, 4, 6, 8]) == "0, 2, 4…"
 
 
 def test_switching_animations_restores_each_ones_settings(app):

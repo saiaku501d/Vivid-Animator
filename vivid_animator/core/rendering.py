@@ -14,6 +14,7 @@ from .model import Alignment
 from .timeline import RenderLayer, source_file
 
 Size = tuple[int, int]
+Area = tuple[int, int, int, int]  # ліва, верхня, права, нижня межі
 _HIGHLIGHT_COLOR = (255, 50, 50)
 _HIGHLIGHT_STRENGTH = 0.6
 # Частка вільного місця ліворуч і вгорі, у половинах: 0 – край, 1 – центр, 2 – інший край.
@@ -89,6 +90,7 @@ def render_frames(
     *,
     alignment: Alignment = Alignment.BOTTOM,
     highlight_key: str | None = None,
+    on_highlighted: Callable[[int, Area], None] = lambda index, area: None,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
 ) -> list[Image.Image | None]:
@@ -96,6 +98,9 @@ def render_frames(
 
     Полотно спільне для всіх кадрів і вміщує найбільший шар. Шари
     розміщуються за `alignment`, а зміщення відраховується від цього положення.
+
+    `on_highlighted` отримує місце кадру в `frames` і межі виділеного шару на полотні
+    щоразу, коли його намальовано; вони можуть виходити за полотно.
     """
     broken: set[Path] = set()
     left, top = FREE_SPACE[alignment]
@@ -125,7 +130,7 @@ def render_frames(
             raise Cancelled
 
     result: list[Image.Image | None] = []
-    for sources in plan:
+    for index, sources in enumerate(plan):
         canvas = None
         for layer, path in sources:
             if is_cancelled():
@@ -139,12 +144,28 @@ def render_frames(
                 continue
             if canvas is None:
                 canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-            image = prepare(image, layer, highlighted=layer.key == highlight_key)
+            highlighted = layer.key == highlight_key
+            area = drawn_area(image, layer) if highlighted else None
+            image = prepare(image, layer, highlighted=highlighted)
             x = (width - image.width) * left // 2 + layer.settings.offset_x
             y = (height - image.height) * top // 2 + layer.settings.offset_y
             _composite(canvas, image, x, y)
+            if area is not None:
+                on_highlighted(index, shifted(area, x, y))
         result.append(canvas)
     return result
+
+
+def drawn_area(image: Image.Image, layer: RenderLayer) -> Area | None:
+    """Межі малюнка без порожніх країв. Непрозорість шару на них не впливає."""
+    area = image.getbbox()
+    if area is not None and layer.settings.mirrored:
+        area = (image.width - area[2], area[1], image.width - area[0], area[3])
+    return area
+
+
+def shifted(area: Area, x: int, y: int) -> Area:
+    return area[0] + x, area[1] + y, area[2] + x, area[3] + y
 
 
 def prepare(image: Image.Image, layer: RenderLayer, *, highlighted: bool) -> Image.Image:

@@ -41,7 +41,10 @@ def layer(key, **settings):
     return SpriteObject(key, key, layers=(Layer(key, key),), settings=LayerSettings(**settings))
 
 
-def render(game, backgrounds, background, *, keys=("hero",), frames=1, warnings=None, **options):
+def render(
+    game, backgrounds, background, *, keys=("hero",), frames=1, warnings=None, highlight_key=None,
+    highlight_background=False, on_highlighted=lambda index, area: None, **options,
+):  # fmt: skip
     animation = Animation("a", objects=tuple(layer(key) for key in keys), background=background)
     scene = scene_of(
         animation,
@@ -50,7 +53,30 @@ def render(game, backgrounds, background, *, keys=("hero",), frames=1, warnings=
         **options,
     )
     report = warnings.append if warnings is not None else lambda text: None
-    return render_scene(scene, range(frames), ImageCache(), on_warning=report)
+    return render_scene(
+        scene,
+        range(frames),
+        ImageCache(),
+        highlight_key=highlight_key,
+        highlight_background=highlight_background,
+        on_highlighted=on_highlighted,
+        on_warning=report,
+    )
+
+
+def highlighted_areas(game, backgrounds, background, key, *, frames=1, **options):
+    """Межі виділеного шару для кожного кадру."""
+    found = [[] for _ in range(frames)]
+    render(
+        game,
+        backgrounds,
+        background,
+        frames=frames,
+        highlight_key=key,
+        on_highlighted=lambda index, area: found[index].append(area),
+        **options,
+    )
+    return found
 
 
 def striped(width, height):
@@ -155,3 +181,44 @@ def test_numbers_and_folders_belong_to_the_background_name(tmp_path):
     assert keys == {"forest_01", "forest_02", "City/sky", "Sea/sky"}
     assert not catalog.conflicts
     assert catalog.find("sea/SKY", 0) == tmp_path / "Sea/sky.png"
+
+
+def with_dot(size, box):
+    image = Image.new("RGBA", size, CLEAR)
+    image.paste((255, 255, 255, 3), box)  # майже невидиме теж має знайтися
+    return image
+
+
+def test_highlighted_area_follows_trimming_and_appears_only_on_its_frames(game, backgrounds):
+    game("hero", 3, size=(40, 40), color=CLEAR)
+    for file in game.root.glob("hero_*.png"):
+        with_dot((40, 40), (10, 10, 30, 35)).save(file)
+    game("spark", [1], size=(40, 40), color=CLEAR)
+    with_dot((40, 40), (12, 20, 14, 21)).save(next(game.root.glob("spark_*.png")))
+
+    options = {"keys": ("spark", "hero"), "frames": 3}  # іскра закрита героєм
+    found = highlighted_areas(game, backgrounds, Background(), "spark", **options)
+    assert found == [[], [(12, 20, 14, 21)], []]
+    trimmed = Trimming(True, 1.0)
+    found = highlighted_areas(game, backgrounds, Background(), "spark", trimming=trimmed, **options)
+    assert found == [[], [(2, 10, 4, 11)], []]
+
+
+def test_highlighted_area_of_background_is_scaled_and_moved(game, backgrounds):
+    game("hero", 2, size=(20, 20))
+    backgrounds("sky", with_dot((20, 20), (4, 4, 8, 6)))
+    background = Background(
+        scale=50, offset_x=3, objects=(layer("sky", offset_x=4, mirrored=True),)
+    )
+    found = highlighted_areas(
+        game,
+        backgrounds,
+        background,
+        "sky",
+        frames=2,
+        highlight_background=True,
+        alignment=Alignment.TOP_LEFT,
+    )
+    # Відзеркалений (12, 4, 16, 6), удвічі менший, зсунутий на 4 / 2 + 3.
+    assert found == [[(11, 2, 13, 3)]] * 2
+    assert highlighted_areas(game, backgrounds, background, "sky") == [[]]  # шар не анімації

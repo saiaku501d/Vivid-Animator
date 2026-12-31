@@ -119,6 +119,29 @@ def test_opacity_mirror_and_highlight(game):
     assert image.getpixel((0, 0))[0] > 100
 
 
+def test_highlighted_area_ignores_empty_edges_and_opacity(game):
+    game("x", 1, size=(10, 10), color=EMPTY)
+    path = next(game.root.iterdir())
+    source = Image.new("RGBA", (10, 10), EMPTY)
+    source.putpixel((2, 7), BLUE)
+    source.save(path)
+
+    def areas(**settings):
+        found = []
+        render(
+            game,
+            [layer("x", **settings)],
+            highlight_key="x",
+            on_highlighted=lambda index, area: found.append((index, area)),
+        )
+        return found
+
+    assert areas() == [(0, (2, 7, 3, 8))]
+    assert areas(opacity=0) == [(0, (2, 7, 3, 8))]
+    # Межі можуть виходити за полотно.
+    assert areas(mirrored=True, offset_x=5) == [(0, (12, 7, 13, 8))]
+
+
 def test_empty_frame_is_none(game):
     game("x", [0, 2])
     assert [image is None for image in render(game, [layer("x")], range(3))] == [False, True, False]

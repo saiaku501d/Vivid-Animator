@@ -10,7 +10,7 @@ from PIL import Image
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
 
-from ..core.rendering import Cancelled, ImageCache
+from ..core.rendering import Area, Cancelled, ImageCache
 from ..core.scene import Scene, render_scene
 from .background import BackgroundRunner
 
@@ -28,10 +28,16 @@ class PreviewRequest:
     highlight_background: bool = False
 
 
+@dataclass(frozen=True)
+class PreviewFrame:
+    image: QImage | None  # None – на кадрі нічого не видно
+    highlighted: Sequence[Area]  # межі виділеного шару; порожньо – на цьому кадрі його немає
+
+
 class PreviewService(QObject):
     """Малює останній запит; попередній, якщо ще не готовий, скасовує."""
 
-    ready = pyqtSignal(object, object)  # PreviewRequest, list[QImage | None]
+    ready = pyqtSignal(object, object)  # PreviewRequest, list[PreviewFrame]
     message = pyqtSignal(str)
 
     def __init__(self, runner: BackgroundRunner, cache: ImageCache, parent: QObject | None = None):
@@ -63,23 +69,28 @@ class PreviewService(QObject):
         cancel = self._cancel = threading.Event()
         warnings: list[str] = []
 
-        def work() -> list[QImage | None]:
+        def work() -> list[PreviewFrame]:
+            highlighted: list[list[Area]] = [[] for _ in request.frames]
             images = render_scene(
                 request.scene,
                 request.frames,
                 self._cache,
                 highlight_key=request.highlight_key,
                 highlight_background=request.highlight_background,
+                on_highlighted=lambda index, area: highlighted[index].append(area),
                 is_cancelled=cancel.is_set,
                 on_warning=warnings.append,
             )
-            return [_to_qimage(image) if image else None for image in images]
+            return [
+                PreviewFrame(_to_qimage(image) if image else None, areas)
+                for image, areas in zip(images, highlighted, strict=True)
+            ]
 
-        def done(images: list[QImage | None]) -> None:
+        def done(frames: list[PreviewFrame]) -> None:
             if not cancel.is_set():
                 for warning in warnings:
                     self.message.emit(warning)
-                self.ready.emit(request, images)
+                self.ready.emit(request, frames)
 
         def failed(error: BaseException) -> None:
             if not cancel.is_set() and not isinstance(error, Cancelled):
