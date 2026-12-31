@@ -46,9 +46,9 @@ SETTING_NAMES = tuple(f.name for f in fields(LayerSettings))
 
 @dataclass(frozen=True)
 class Style:
-    """Затверджені значення для категорії шарів, напр. прозорість усіх тіней.
+    """Затверджені значення для категорії шарів чи об'єктів, напр. прозорість усіх тіней.
 
-    Це взірець, з яким шари порівнюються: зміна стилю сама їх не змінює.
+    Це взірець, з яким їх порівнюють: зміна стилю сама нічого не змінює.
     """
 
     id: str
@@ -81,6 +81,7 @@ class SpriteObject:
     allow_duplicates: bool = False
     settings: LayerSettings = LayerSettings()
     layers: tuple[Layer, ...] = ()
+    style_id: str | None = None  # взірець для `settings`; у шарів може бути свій
 
 
 @dataclass(frozen=True)

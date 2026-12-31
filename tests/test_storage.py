@@ -62,6 +62,7 @@ DOCUMENT = Document(
                         "o*",
                         settings=LayerSettings(opacity=50),
                         layers=(Layer("o_B", "o_B", overrides={"offset_x": 3}, style_id="s1"),),
+                        style_id="s1",
                     ),
                 ),
                 background=Background(
@@ -370,3 +371,15 @@ def test_ninth_format_is_upgraded(repository):
     del raw["session"]["export_scale"]
     write(repository, {**raw, "schema_version": 9})
     assert repository.load() == Document()
+
+
+def test_tenth_format_is_upgraded(repository):
+    """Формат, що був до стилів об'єктів."""
+    objects = (SpriteObject("o", "o", layers=(Layer("o_B", "o_B", style_id="s"),)),)
+    animation = Animation("a", objects=objects, background=Background(objects=objects))
+    document = Document(Project(animations={"a": animation}))
+    raw = encode(document)
+    for owner in (raw["animations"]["a"], raw["animations"]["a"]["background"]):
+        del owner["objects"][0]["style_id"]
+    write(repository, {**raw, "schema_version": 10})
+    assert repository.load() == document

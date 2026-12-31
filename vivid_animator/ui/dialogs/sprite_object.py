@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 from PyQt6.QtWidgets import (
@@ -14,14 +15,20 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...core.model import SpriteObject
+from ...core.model import SpriteObject, Style
 from ..helpers import dialog_buttons
 from .settings_form import SettingsForm
+from .style_picker import StylePicker
 
 
 class SpriteObjectDialog(QDialog):
     def __init__(
-        self, parent: QWidget, obj: SpriteObject | None = None, *, background: bool = False
+        self,
+        parent: QWidget,
+        obj: SpriteObject | None = None,
+        styles: Sequence[Style] = (),
+        *,
+        background: bool = False,
     ):
         """`background` – об'єкт фону: його зображення нерухомі, тож кадрів не вибирають."""
         super().__init__(parent)
@@ -49,9 +56,16 @@ class SpriteObjectDialog(QDialog):
         form.addRow("Виключення:", self._exclusions)
         form.addRow("", self._duplicates)
         self._settings = SettingsForm(self._original.settings, background=background)
+        self._style = StylePicker(
+            styles,
+            self._original.style_id,
+            self._settings,
+            "Без стилю об'єкт отримує типові значення, крім змінених вручну.",
+        )
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self._style)
         layout.addWidget(self._settings)
         layout.addWidget(dialog_buttons(self))
 
@@ -64,6 +78,7 @@ class SpriteObjectDialog(QDialog):
             exclusions=self._exclusions.text().strip(),
             allow_duplicates=self._duplicates.isChecked(),
             settings=self._settings.settings(),
+            style_id=self._style.style_id,
         )
 
     def accept(self) -> None:

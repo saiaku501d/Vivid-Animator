@@ -1,4 +1,4 @@
-"""Керування стилями шарів: створення, зміна й виправлення шарів, що розходяться."""
+"""Керування стилями: створення, зміна й виправлення об'єктів і шарів, що розходяться."""
 
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ from PyQt6.QtWidgets import (
 
 from ...core.edits import new_id
 from ...core.model import Style
-from ...core.styles import LayerRef, StyledLayer, layers_to_link, styled_layers
+from ...core.styles import NodeRef, StyledNode, layers_to_link, styled_nodes
 from ...services.workspace import Workspace
 from ..helpers import confirm, make_button, showing_edit_errors
-from ..setting_text import describe_deviations, describe_settings
+from ..setting_text import describe_deviations, describe_settings, node_title
 from .style import StyleDialog
 
 _CHECKED, _UNCHECKED = Qt.CheckState.Checked, Qt.CheckState.Unchecked
@@ -36,18 +36,18 @@ class StylesDialog(QDialog):
 
     def __init__(self, parent: QWidget, workspace: Workspace):
         super().__init__(parent)
-        self.setWindowTitle("Стилі шарів")
+        self.setWindowTitle("Стилі")
         self.resize(900, 640)
         self._workspace = workspace
-        self._linked: list[StyledLayer] = []
-        # Позначені для виправлення. Після зміни стилю це шари, що йому відповідали;
-        # решта розходилася й раніше, можливо, навмисно, тож її позначає лише користувач.
-        self._marked: set[LayerRef] = set()
+        self._linked: list[StyledNode] = []
+        # Позначені для виправлення. Після зміни стилю це ті, хто йому відповідав; решта
+        # розходилася й раніше, можливо, навмисно, тож її позначає лише користувач.
+        self._marked: set[NodeRef] = set()
 
         hint = QLabel(
-            "Стиль – єдине місце, де записано затверджені значення для категорії шарів. "
-            "Його зміна сама нічого не перезаписує: шари, що розходяться зі стилем, "
-            "з'являються нижче, а ви вирішуєте, які виправити."
+            "Стиль – єдине місце, де записано затверджені значення для категорії шарів "
+            "чи об'єктів. Його зміна сама нічого не перезаписує: усе, що розходиться зі "
+            "стилем, з'являється нижче, а ви вирішуєте, що виправити."
         )
         hint.setWordWrap(True)
         buttons = QDialogButtonBox()
@@ -57,15 +57,15 @@ class StylesDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(hint)
         layout.addWidget(self._build_styles_group(), 2)
-        layout.addWidget(self._build_layers_group(), 3)
+        layout.addWidget(self._build_nodes_group(), 3)
         layout.addWidget(buttons)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         self._refresh()
 
     def _build_styles_group(self) -> QGroupBox:
-        self._styles = _table("Стиль", "Значення", "Суфікси", "Шарів", "Розходяться")
-        self._styles.itemSelectionChanged.connect(self._show_layers)
+        self._styles = _table("Стиль", "Значення", "Суфікси", "Пов'язано", "Розходяться")
+        self._styles.itemSelectionChanged.connect(self._show_nodes)
         self._styles.itemDoubleClicked.connect(self._edit)
         self._edit_button = make_button("✏️ Змінити", self._edit)
         self._delete_button = make_button("❌ Видалити", self._delete)
@@ -87,10 +87,10 @@ class StylesDialog(QDialog):
         layout.addLayout(buttons)
         return group
 
-    def _build_layers_group(self) -> QGroupBox:
-        self._layers = _table("Анімація", "Шар", "Зараз → за стилем")
-        self._layers.itemChanged.connect(self._on_mark_changed)
-        self._layers.itemDoubleClicked.connect(self._open_animation)
+    def _build_nodes_group(self) -> QGroupBox:
+        self._nodes = _table("Анімація", "Об'єкт або шар", "Зараз → за стилем")
+        self._nodes.itemChanged.connect(self._on_mark_changed)
+        self._nodes.itemDoubleClicked.connect(self._open_animation)
         self._summary = QLabel()
         self._summary.setWordWrap(True)
         self._check_all = make_button("☑️ Позначити всі", self._toggle_all)
@@ -99,10 +99,10 @@ class StylesDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addWidget(self._check_all)
         buttons.addWidget(self._restore_button, 1)
-        group = QGroupBox("Шари, що розходяться зі стилем")
+        group = QGroupBox("Розходяться зі стилем")
         layout = QVBoxLayout(group)
         layout.addWidget(self._summary)
-        layout.addWidget(self._layers)
+        layout.addWidget(self._nodes)
         layout.addLayout(buttons)
         return group
 
@@ -111,7 +111,7 @@ class StylesDialog(QDialog):
     def _refresh(self, select: str | None = None) -> None:
         project = self._workspace.project
         selected = select or self._selected_id()
-        self._linked = list(styled_layers(project))
+        self._linked = list(styled_nodes(project))
         with QSignalBlocker(self._styles):
             self._styles.clear()
             for style in project.styles:
@@ -130,39 +130,39 @@ class StylesDialog(QDialog):
                 self._styles.addTopLevelItem(row)
                 if style.id == selected or self._styles.currentItem() is None:
                     self._styles.setCurrentItem(row)
-        self._show_layers()
+        self._show_nodes()
 
-    def _show_layers(self) -> None:
+    def _show_nodes(self) -> None:
         project, style_id = self._workspace.project, self._selected_id()
         linked = [styled for styled in self._linked if styled.style.id == style_id]
-        with QSignalBlocker(self._layers):
-            self._layers.clear()
+        with QSignalBlocker(self._nodes):
+            self._nodes.clear()
             for styled in linked:
                 if styled.deviations:
                     animation = project.full_name(project.animations[styled.ref.animation_id])
                     where = " (фон)" if styled.ref.background else ""
                     row = QTreeWidgetItem(
-                        [animation, styled.layer.name + where]
+                        [animation, node_title(styled.node) + where]
                         + [describe_deviations(styled.deviations)]
                     )
                     row.setData(0, Qt.ItemDataRole.UserRole, styled.ref)
                     marked = styled.ref in self._marked
                     row.setCheckState(0, _CHECKED if marked else _UNCHECKED)
-                    self._layers.addTopLevelItem(row)
+                    self._nodes.addTopLevelItem(row)
 
-        rows = self._layers.topLevelItemCount()
+        rows = self._nodes.topLevelItemCount()
         if style_id is None:
             self._summary.setText("Створіть перший стиль, напр. «Тіні» з прозорістю 60 %.")
         elif not linked:
             self._summary.setText(
-                "Зі стилем ще не пов'язано жодного шару. Виберіть стиль у налаштуваннях шару "
-                "чи в меню правої кнопки миші або вкажіть у стилі суфікси."
+                "Зі стилем ще нічого не пов'язано. Виберіть стиль у налаштуваннях об'єкта чи "
+                "шару, у меню правої кнопки миші або вкажіть у стилі суфікси шарів."
             )
         elif not rows:
-            self._summary.setText(f"✅ Усі пов'язані шари ({len(linked)}) відповідають стилю.")
+            self._summary.setText(f"✅ Усе пов'язане зі стилем ({len(linked)}) йому відповідає.")
         else:
             self._summary.setText(
-                "Після зміни стилю позначено шари, що йому відповідали; решта розходилася й "
+                "Після зміни стилю позначено все, що йому відповідало; решта розходилася й "
                 "раніше. Подвійне клацання по рядку відкриває анімацію за цим вікном."
             )
         to_link = len(layers_to_link(project, style_id)) if style_id else 0
@@ -173,7 +173,7 @@ class StylesDialog(QDialog):
         self._update_buttons()
 
     def _update_buttons(self) -> None:
-        rows, checked = _rows(self._layers), len(self._checked())
+        rows, checked = _rows(self._nodes), len(self._checked())
         self._check_all.setText(
             "◻️ Зняти позначки" if rows and checked == len(rows) else "☑️ Позначити всі"
         )
@@ -185,10 +185,10 @@ class StylesDialog(QDialog):
         item = self._styles.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole) if item else None
 
-    def _checked(self) -> list[LayerRef]:
+    def _checked(self) -> list[NodeRef]:
         return [
             row.data(0, Qt.ItemDataRole.UserRole)
-            for row in _rows(self._layers)
+            for row in _rows(self._nodes)
             if row.checkState(0) == _CHECKED
         ]
 
@@ -223,7 +223,7 @@ class StylesDialog(QDialog):
 
     def _delete(self) -> None:
         style = self._workspace.project.style(self._selected_id())
-        question = f"Видалити стиль «{style.name}»? Шари збережуть свій вигляд."
+        question = f"Видалити стиль «{style.name}»? Об'єкти й шари збережуть свій вигляд."
         if confirm(self, question):
             with self._editing():
                 self._workspace.delete_style(style.id)
@@ -232,7 +232,7 @@ class StylesDialog(QDialog):
         style_id = self._selected_id()
         with self._editing():
             refs = layers_to_link(self._workspace.project, style_id)
-            self._workspace.link_layers(refs, style_id)
+            self._workspace.link_nodes(refs, style_id)
 
     def _restore(self) -> None:
         refs = self._checked()
@@ -249,13 +249,13 @@ class StylesDialog(QDialog):
         self._update_buttons()
 
     def _toggle_all(self) -> None:
-        rows = _rows(self._layers)
+        rows = _rows(self._nodes)
         refs = {row.data(0, Qt.ItemDataRole.UserRole) for row in rows}
         if refs <= self._marked:
             self._marked -= refs
         else:
             self._marked |= refs
-        self._show_layers()
+        self._show_nodes()
 
     def _open_animation(self, row: QTreeWidgetItem) -> None:
         self._workspace.select_animation(row.data(0, Qt.ItemDataRole.UserRole).animation_id)

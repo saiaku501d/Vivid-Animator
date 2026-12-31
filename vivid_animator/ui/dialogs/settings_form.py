@@ -54,8 +54,9 @@ class SettingsForm(QWidget):
     ):
         super().__init__()
         self._initial = settings
-        self._inherited = inherited
-        self._own = set(overrides or ())
+        # Об'єкту успадковувати нема від кого: без власного значення він має типове.
+        self._inherited = inherited or LayerSettings()
+        self._own = set(SETTING_NAMES if inherited is None else overrides or ())
         self._resets: dict[str, QWidget] = {}
         self._fields = _make_fields()
         if background:
@@ -80,8 +81,8 @@ class SettingsForm(QWidget):
             self._initial, **{name: field.value() for name, field in self._fields.items()}
         )
 
-    def overrides(self) -> dict[str, Any]:
-        """Лише власні значення шару."""
+    def own_values(self) -> dict[str, Any]:
+        """Лише власні значення; в об'єкта власні всі."""
         settings = self.settings()
         return {name: getattr(settings, name) for name in SETTING_NAMES if name in self._own}
 
@@ -90,7 +91,7 @@ class SettingsForm(QWidget):
             return None
         return _find_range_problem(self.settings().frame_range)
 
-    def set_overrides(self, values: Mapping[str, Any]) -> None:
+    def set_own_values(self, values: Mapping[str, Any]) -> None:
         """Замінює всі власні значення; для яких немає поля, ті лише запам'ятовує."""
         for name in self._own - set(values):
             self.reset(name)
@@ -105,9 +106,11 @@ class SettingsForm(QWidget):
             self.reset(name)
 
     def reset(self, name: str) -> None:
-        """Повертає значення, успадковане від об'єкта."""
+        """Повертає значення, успадковане від об'єкта, а для самого об'єкта – типове."""
+        value = getattr(self._inherited, name)
+        self._initial = replace(self._initial, **{name: value})
         if name in self._fields:
-            self._fields[name].show(getattr(self._inherited, name))
+            self._fields[name].show(value)
         self._own.discard(name)  # саме після показу: зміна поля робить його власним
         self._mark(name)
         self.changed.emit()

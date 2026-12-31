@@ -41,7 +41,7 @@ from ..core.model import (
     Style,
     Trimming,
 )
-from ..core.styles import LayerRef
+from ..core.styles import NodeRef
 from ..storage.repository import ProjectRepository
 from .background import BackgroundRunner
 
@@ -472,33 +472,34 @@ class Workspace(QObject):
     def set_sorting_rules(self, rules: tuple[SortingRule, ...]) -> None:
         self._commit("Правила сортування", edits.set_sorting_rules(self._project, rules))
 
-    # --- Стилі шарів ---
+    # --- Стилі ---
 
     def set_style(self, style: Style) -> None:
-        """Додає або змінює стиль. Пов'язані шари самі не змінюються (див. `core/styles.py`)."""
+        """Додає або змінює стиль. Пов'язане з ним не змінюється (див. `core/styles.py`)."""
         label = "Зміна стилю" if self._project.style(style.id) else "Новий стиль"
         self._commit(label, styles.set_style(self._project, style))
 
     def delete_style(self, style_id: str) -> None:
         self._commit("Видалення стилю", styles.delete_style(self._project, style_id))
 
-    def link_layers(self, refs: Sequence[LayerRef], style_id: str) -> None:
-        """Пов'язує шари зі стилем; розбіжності лишаються, доки їх не виправлять."""
-        project = styles.link_layers(self._project, refs, style_id)
+    def link_nodes(self, refs: Sequence[NodeRef], style_id: str) -> None:
+        """Пов'язує зі стилем; розбіжності лишаються, доки їх не виправлять."""
+        project = styles.link_nodes(self._project, refs, style_id)
         self._commit("Пов'язування зі стилем", project)
 
-    def restore_styles(self, refs: Sequence[LayerRef]) -> None:
-        """Повертає вказаним шарам значення їхніх стилів."""
+    def restore_styles(self, refs: Sequence[NodeRef]) -> None:
+        """Повертає вказаним об'єктам і шарам значення їхніх стилів."""
         self._commit("Виправлення за стилем", styles.restore_styles(self._project, refs))
-        self.message.emit(f"✅ Виправлено за стилем шарів: {len(refs)}")
+        self.message.emit(f"✅ Виправлено за стилем: {len(refs)}")
 
     def apply_style(
-        self, path: NodePath, style_id: str | None, *, background: bool = False
+        self, paths: Sequence[NodePath], style_id: str | None, *, background: bool = False
     ) -> None:
-        """Замінює стиль шару або всіх шарів об'єкта. None – знімає стиль."""
+        """Замінює стиль указаних об'єктів і шарів. None – знімає стиль."""
+        one = "Стиль об'єкта" if paths[0].layer is None else "Стиль шару"
         self._edit_objects(
-            "Стиль шару" if path.layer is not None else "Стиль шарів",
-            lambda objects: styles.apply_style(objects, path, style_id, self._project.styles),
+            one if len(paths) == 1 else "Стиль шарів",
+            lambda objects: styles.apply_style(objects, paths, style_id, self._project.styles),
             background,
         )
 
@@ -531,7 +532,7 @@ class Workspace(QObject):
     def replace_layer(self, path: NodePath, new: Layer, *, background: bool = False) -> None:
         self._edit_objects(
             "Налаштування шару",
-            lambda objects: edits.update_layer(objects, path, lambda _: new),
+            lambda objects: edits.update_node(objects, path, lambda _: new),
             background,
         )
 

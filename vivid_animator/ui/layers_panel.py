@@ -9,14 +9,14 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..core.edits import NodePath
 from ..core.model import SpriteObject
-from ..core.styles import StyledLayer, styled_layers
+from ..core.styles import StyledNode, styled_nodes
 from ..services.workspace import Workspace
 from .dialogs.layer import LayerDialog
 from .dialogs.sprite_object import SpriteObjectDialog
 from .dialogs.styles import StylesDialog
 from .helpers import make_button
 from .layer_tree import LayerTree
-from .setting_text import describe_deviations
+from .setting_text import describe_deviations, node_title
 
 
 class LayersPanel(QWidget):
@@ -54,7 +54,7 @@ class LayersPanel(QWidget):
         self._restore_button = make_button(
             "🎨 Виправити",
             lambda: workspace.restore_styles([styled.ref for styled in self._deviating()]),
-            tooltip="Повернути шарам зі списку значення їхніх стилів",
+            tooltip="Повернути об'єктам і шарам зі списку значення їхніх стилів",
         )
         warning_row = QHBoxLayout()
         warning_row.addWidget(self._warning, 1)
@@ -96,10 +96,10 @@ class LayersPanel(QWidget):
             workspace.project.styles,
         )
         deviating = self._deviating()
-        self._warning.setText(f"⚠️ Розходяться зі стилем шарів: {len(deviating)}")
+        self._warning.setText(f"⚠️ Розходяться зі стилем: {len(deviating)}")
         self._warning.setToolTip(
             "\n".join(
-                f"{styled.layer.name} («{styled.style.name}»): "
+                f"{node_title(styled.node)} («{styled.style.name}»): "
                 f"{describe_deviations(styled.deviations)}"
                 for styled in deviating
             )
@@ -111,14 +111,14 @@ class LayersPanel(QWidget):
         animation = self._workspace.animation
         return animation.objects_of(self._is_background) if animation else ()
 
-    def _deviating(self) -> list[StyledLayer]:
-        """Шари цієї вкладки, що розходяться зі своїм стилем."""
+    def _deviating(self) -> list[StyledNode]:
+        """Об'єкти й шари цієї вкладки, що розходяться зі своїм стилем."""
         workspace = self._workspace
         if workspace.animation is None:
             return []
         return [
             styled
-            for styled in styled_layers(workspace.project, [workspace.animation_id])
+            for styled in styled_nodes(workspace.project, [workspace.animation_id])
             if styled.deviations and styled.ref.background == self._is_background
         ]
 
@@ -129,7 +129,8 @@ class LayersPanel(QWidget):
         self.layer_selected.emit(self.selected_key)
 
     def _add(self) -> None:
-        dialog = SpriteObjectDialog(self, background=self._is_background)
+        styles = self._workspace.project.styles
+        dialog = SpriteObjectDialog(self, styles=styles, background=self._is_background)
         if dialog.exec():
             self._workspace.add_object(dialog.result_object(), background=self._is_background)
 
@@ -141,12 +142,12 @@ class LayersPanel(QWidget):
     def _edit_node(self, path: NodePath) -> None:
         """Налаштування об'єкта або, якщо вибрано шар, лише цього шару."""
         obj, where = self._objects()[path.object], {"background": self._is_background}
+        styles = self._workspace.project.styles
         if path.layer is None:
-            dialog = SpriteObjectDialog(self, obj, **where)
+            dialog = SpriteObjectDialog(self, obj, styles, **where)
             if dialog.exec():
                 self._workspace.replace_object(path.object, dialog.result_object(), **where)
             return
-        styles = self._workspace.project.styles
         dialog = LayerDialog(self, obj.layers[path.layer], obj, styles, **where)
         if dialog.exec():
             self._workspace.replace_layer(path, dialog.result_layer(), **where)

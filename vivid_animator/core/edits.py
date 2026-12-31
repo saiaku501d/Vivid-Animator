@@ -17,7 +17,6 @@ from .model import (
     FileNaming,
     GameVersion,
     Layer,
-    LayerSettings,
     Location,
     Project,
     SortingRule,
@@ -487,14 +486,12 @@ def replace_object(objects: Objects, index: int, new: SpriteObject) -> Objects:
 
 
 def set_node_enabled(objects: Objects, path: NodePath, enabled: bool) -> Objects:
-    if path.layer is None:
-        return replace_object(objects, path.object, replace(objects[path.object], enabled=enabled))
-    return update_layer(objects, path, lambda layer: replace(layer, enabled=enabled))
+    return update_node(objects, path, lambda node: replace(node, enabled=enabled))
 
 
 def clear_overrides(objects: Objects, path: NodePath) -> Objects:
     """Скидає власні налаштування шару: далі він повністю успадковує об'єкт."""
-    return update_layer(objects, path, lambda layer: replace(layer, overrides={}))
+    return update_node(objects, path, lambda layer: replace(layer, overrides={}))
 
 
 def remove_node(objects: Objects, path: NodePath) -> Objects:
@@ -536,9 +533,8 @@ def move_layer(objects: Objects, source: NodePath, target_object: int, position:
 
 def detach_layer(objects: Objects, source: NodePath, target: int) -> Objects:
     """Робить із шару окремий об'єкт. Вигляд шару при цьому не змінюється."""
-    settings: LayerSettings = _layer(objects, source).effective_settings(
-        objects[source.object].settings
-    )
+    owner = objects[source.object]
+    settings = _layer(objects, source).effective_settings(owner.settings)
     objects, layer = _take_layer(objects, source)
     detached = SpriteObject(
         name=f"[Окремий шар] {layer.name}",
@@ -547,6 +543,8 @@ def detach_layer(objects: Objects, source: NodePath, target: int) -> Objects:
         allow_duplicates=True,
         settings=settings,
         layers=(replace(layer, overrides={}),),
+        # З іншими налаштуваннями новий об'єкт одразу розходився б зі стилем старого.
+        style_id=owner.style_id if settings == owner.settings else None,
     )
     return (*objects[:target], detached, *objects[target:])
 
@@ -555,8 +553,11 @@ def _layer(objects: Objects, path: NodePath) -> Layer:
     return objects[path.object].layers[path.layer]
 
 
-def update_layer(objects: Objects, path: NodePath, update: Callable[[Layer], Layer]) -> Objects:
+def update_node(objects: Objects, path: NodePath, update: Callable[[Any], Any]) -> Objects:
+    """Замінює об'єкт або шар на те, що поверне для нього `update`."""
     obj = objects[path.object]
+    if path.layer is None:
+        return replace_object(objects, path.object, update(obj))
     layers = tuple(update(lyr) if i == path.layer else lyr for i, lyr in enumerate(obj.layers))
     return replace_object(objects, path.object, replace(obj, layers=layers))
 

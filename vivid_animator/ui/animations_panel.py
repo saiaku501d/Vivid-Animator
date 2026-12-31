@@ -124,7 +124,7 @@ class AnimationsPanel(QWidget):
         layout.addWidget(
             make_button("↕️ Правила сортування шарів", self._edit_sorting, color="#9C27B0")
         )
-        layout.addWidget(make_button("🎨 Стилі шарів", self._edit_styles, color="#009688"))
+        layout.addWidget(make_button("🎨 Стилі", self._edit_styles, color="#009688"))
         layout.addWidget(QLabel("<hr>"))
         layout.addWidget(self._export_all)
         return group

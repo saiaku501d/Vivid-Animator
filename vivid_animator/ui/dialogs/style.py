@@ -16,7 +16,7 @@ class StyleDialog(QDialog):
     def __init__(self, parent, style: Style, *, taken: Collection[str] = ()):
         """`taken` – назви інших стилів."""
         super().__init__(parent)
-        self.setWindowTitle("Стиль шарів")
+        self.setWindowTitle("Стиль")
         self.setMinimumWidth(460)
         self._style = style
         self._taken = {name.casefold() for name in taken}
@@ -34,7 +34,9 @@ class StyleDialog(QDialog):
         form.addRow("Суфікси шарів:", self._suffixes)
         self._form = StyleForm(style.settings)
 
-        hint = QLabel("Позначте налаштування, які стиль визначає. Решта в кожного шару своя.")
+        hint = QLabel(
+            "Позначте налаштування, які стиль визначає. Решта в кожного шару чи об'єкта своя."
+        )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: gray;")
 

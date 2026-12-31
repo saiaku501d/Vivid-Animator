@@ -1,6 +1,6 @@
-"""Стилі шарів: хто з ними пов'язаний, хто розходиться, і правки цього.
+"""Стилі: які об'єкти й шари з ними пов'язані, хто розходиться, і правки цього.
 
-Стиль нічого не змінює сам. Шар лише посилається на нього (`Layer.style_id`), а
+Стиль нічого не змінює сам. Об'єкт або шар лише посилається на нього (`style_id`), а
 розбіжність обчислюється щоразу, коли її треба показати. Виправляє її користувач.
 """
 
@@ -10,26 +10,35 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .edits import EditError, NodePath, Objects, required_name, update_layer
-from .model import DEFAULT_NAMING, FileNaming, Layer, Project, SpriteObject, Style
+from .edits import EditError, NodePath, Objects, required_name, update_node
+from .model import (
+    DEFAULT_NAMING,
+    SETTING_NAMES,
+    FileNaming,
+    Layer,
+    LayerSettings,
+    Project,
+    SpriteObject,
+    Style,
+)
 from .naming import background_naming, suffix_position
 
 
 @dataclass(frozen=True)
-class LayerRef:
-    """Адреса шару в усьому проєкті."""
+class NodeRef:
+    """Адреса об'єкта або шару в усьому проєкті."""
 
     animation_id: str
     path: NodePath
-    background: bool = False  # чи це шар фону анімації
+    background: bool = False  # чи це фон анімації
 
 
 @dataclass(frozen=True)
-class StyledLayer:
-    """Шар, пов'язаний зі стилем."""
+class StyledNode:
+    """Об'єкт або шар, пов'язаний зі стилем."""
 
-    ref: LayerRef
-    layer: Layer
+    ref: NodeRef
+    node: SpriteObject | Layer
     style: Style
     deviations: Mapping[str, tuple[Any, Any]]  # налаштування → (є зараз, має бути)
 
@@ -37,13 +46,13 @@ class StyledLayer:
 # --- Пошук ---
 
 
-def deviations(
-    layer: Layer, owner: SpriteObject, style: Style | None
-) -> dict[str, tuple[Any, Any]]:
-    """Налаштування шару, які не збігаються зі стилем: назва → (є зараз, має бути)."""
+def deviations(settings: LayerSettings, style: Style | None) -> dict[str, tuple[Any, Any]]:
+    """Налаштування, які не збігаються зі стилем: назва → (є зараз, має бути).
+
+    Для шару `settings` – те, з чим його малюють, а не лише власні значення.
+    """
     if style is None:
         return {}
-    settings = layer.effective_settings(owner.settings)
     return {
         name: (getattr(settings, name), value)
         for name, value in style.settings.items()
@@ -51,14 +60,17 @@ def deviations(
     }
 
 
-def styled_layers(
+def styled_nodes(
     project: Project, animation_ids: Iterable[str] | None = None
-) -> Iterator[StyledLayer]:
-    """Пов'язані зі стилями шари вказаних анімацій (None – усіх)."""
-    for ref, owner, layer in _all_layers(project, animation_ids):
-        style = project.style(layer.style_id)
+) -> Iterator[StyledNode]:
+    """Пов'язані зі стилями об'єкти й шари вказаних анімацій (None – усіх)."""
+    for ref, owner, node in _all_nodes(project, animation_ids):
+        style = project.style(node.style_id)
         if style:
-            yield StyledLayer(ref, layer, style, deviations(layer, owner, style))
+            settings = owner.settings
+            if node is not owner:
+                settings = node.effective_settings(settings)
+            yield StyledNode(ref, node, style, deviations(settings, style))
 
 
 def matching_style(
@@ -74,13 +86,13 @@ def matching_style(
     return best
 
 
-def layers_to_link(project: Project, style_id: str) -> list[LayerRef]:
+def layers_to_link(project: Project, style_id: str) -> list[NodeRef]:
     """Шари без стилю, до назв яких підходить суфікс цього."""
     if not project.style(style_id).suffixes:
         return []
     found = []
-    for ref, _, layer in _all_layers(project):
-        if project.style(layer.style_id):
+    for ref, _, layer in _all_nodes(project):
+        if ref.path.layer is None or project.style(layer.style_id):
             continue
         version = project.version(project.animations[ref.animation_id].version_id)
         naming = version.naming if version else DEFAULT_NAMING
@@ -92,22 +104,24 @@ def layers_to_link(project: Project, style_id: str) -> list[LayerRef]:
     return found
 
 
-def _all_layers(
+def _all_nodes(
     project: Project, animation_ids: Iterable[str] | None = None
-) -> Iterator[tuple[LayerRef, SpriteObject, Layer]]:
+) -> Iterator[tuple[NodeRef, SpriteObject, SpriteObject | Layer]]:
+    """Адреса, об'єкт і вузол: сам цей об'єкт або його шар."""
     for animation_id in project.animations if animation_ids is None else animation_ids:
         for background in (False, True):
             objects = project.animations[animation_id].objects_of(background)
             for i, obj in enumerate(objects):
+                yield NodeRef(animation_id, NodePath(i), background), obj, obj
                 for j, layer in enumerate(obj.layers):
-                    yield LayerRef(animation_id, NodePath(i, j), background), obj, layer
+                    yield NodeRef(animation_id, NodePath(i, j), background), obj, layer
 
 
 # --- Правки ---
 
 
 def set_style(project: Project, style: Style) -> Project:
-    """Додає стиль або замінює той, що має такий самий id. Шари лишаються як були."""
+    """Додає стиль або замінює той, що має такий самий id. Пов'язане з ним не змінюється."""
     style = replace(style, name=required_name(style.name))
     others = [known for known in project.styles if known.id != style.id]
     if style.name.casefold() in {known.name.casefold() for known in others}:
@@ -123,62 +137,70 @@ def set_style(project: Project, style: Style) -> Project:
 
 
 def delete_style(project: Project, style_id: str) -> Project:
-    """Видаляє стиль. Пов'язані шари зберігають вигляд, але стають звичайними."""
-    linked = [styled.ref for styled in styled_layers(project) if styled.style.id == style_id]
-    project = link_layers(project, linked, None)
+    """Видаляє стиль. Пов'язані об'єкти й шари зберігають вигляд, але стають звичайними."""
+    linked = [styled.ref for styled in styled_nodes(project) if styled.style.id == style_id]
+    project = link_nodes(project, linked, None)
     return replace(project, styles=tuple(s for s in project.styles if s.id != style_id))
 
 
-def link_layers(project: Project, refs: Iterable[LayerRef], style_id: str | None) -> Project:
-    """Пов'язує шари зі стилем, не змінюючи їхніх налаштувань."""
-    return _update_layers(project, refs, lambda layer: replace(layer, style_id=style_id))
+def link_nodes(project: Project, refs: Iterable[NodeRef], style_id: str | None) -> Project:
+    """Пов'язує об'єкти й шари зі стилем, не змінюючи їхніх налаштувань."""
+    return _update_nodes(project, refs, lambda node: replace(node, style_id=style_id))
 
 
-def restore_styles(project: Project, refs: Iterable[LayerRef]) -> Project:
-    """Повертає шарам значення їхніх стилів."""
-    return _update_layers(
-        project, refs, lambda layer: with_style(layer, project.style(layer.style_id))
-    )
+def restore_styles(project: Project, refs: Iterable[NodeRef]) -> Project:
+    """Повертає об'єктам і шарам значення їхніх стилів."""
+    return _update_nodes(project, refs, lambda node: with_style(node, project.style(node.style_id)))
 
 
 def apply_style(
-    objects: Objects, path: NodePath, style_id: str | None, styles: Iterable[Style]
+    objects: Objects, paths: Iterable[NodePath], style_id: str | None, styles: Iterable[Style]
 ) -> Objects:
-    """Замінює стиль шару або всіх шарів об'єкта. None – знімає стиль."""
+    """Замінює стиль указаних об'єктів і шарів. None – знімає стиль."""
     known = {style.id: style for style in styles}
-    layers = range(len(objects[path.object].layers)) if path.layer is None else [path.layer]
-    for index in layers:
-        objects = update_layer(
+    for path in paths:
+        objects = update_node(
             objects,
-            NodePath(path.object, index),
-            lambda layer: with_style(layer, known.get(style_id), known.get(layer.style_id)),
+            path,
+            lambda node: with_style(node, known.get(style_id), known.get(node.style_id)),
         )
     return objects
 
 
-def with_style(layer: Layer, style: Style | None, previous: Style | None = None) -> Layer:
-    """Надає шару стиль і його значення. None – лишає без стилю.
+def with_style(
+    node: SpriteObject | Layer, style: Style | None, previous: Style | None = None
+) -> Any:
+    """Надає об'єкту або шару стиль і його значення. None – лишає без стилю."""
+    style_id = style.id if style else None
+    if isinstance(node, Layer):
+        overrides = restyled(node.overrides, style, previous)
+        return replace(node, style_id=style_id, overrides=overrides)
+    values = {name: getattr(node.settings, name) for name in SETTING_NAMES}
+    settings = LayerSettings(**restyled(values, style, previous))
+    return replace(node, style_id=style_id, settings=settings)
 
-    Значення попереднього стилю `previous` зникають, і шар знову успадковує їх від
-    об'єкта. Ті, що після надання стилю змінили вручну, лишаються.
+
+def restyled(
+    values: Mapping[str, Any], style: Style | None, previous: Style | None = None
+) -> dict[str, Any]:
+    """Власні значення об'єкта чи шару після заміни стилю `previous` на `style`.
+
+    Значення попереднього стилю зникають: шар знову успадковує їх від об'єкта, а об'єкт
+    отримує типові. Ті, що після надання стилю змінили вручну, лишаються.
     """
     given = previous.settings if previous else {}
-    overrides = {
-        name: value
-        for name, value in layer.overrides.items()
-        if name not in given or given[name] != value
+    kept = {
+        name: value for name, value in values.items() if name not in given or given[name] != value
     }
-    if style is None:
-        return replace(layer, style_id=None, overrides=overrides)
-    return replace(layer, style_id=style.id, overrides={**overrides, **style.settings})
+    return {**kept, **(style.settings if style else {})}
 
 
-def _update_layers(
-    project: Project, refs: Iterable[LayerRef], update: Callable[[Layer], Layer]
+def _update_nodes(
+    project: Project, refs: Iterable[NodeRef], update: Callable[[Any], Any]
 ) -> Project:
     animations = dict(project.animations)
     for ref in refs:
         animation = animations[ref.animation_id]
-        objects = update_layer(animation.objects_of(ref.background), ref.path, update)
+        objects = update_node(animation.objects_of(ref.background), ref.path, update)
         animations[ref.animation_id] = animation.with_objects(objects, ref.background)
     return replace(project, animations=animations)

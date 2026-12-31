@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 Raw = dict[str, Any]
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 class UnsupportedSchemaError(Exception):
@@ -222,31 +223,36 @@ def _from_7_to_8(old: Raw) -> Raw:
 def _from_8_to_9(old: Raw) -> Raw:
     """З'являються стилі шарів."""
 
-    def convert_objects(objects: list[Raw]) -> list[Raw]:
-        return [
-            {**obj, "layers": [{**layer, "style_id": None} for layer in obj["layers"]]}
-            for obj in objects
-        ]
+    def convert(obj: Raw) -> Raw:
+        return {**obj, "layers": [{**layer, "style_id": None} for layer in obj["layers"]]}
 
-    def convert(animation: Raw) -> Raw:
-        background = animation["background"]
-        return {
-            **animation,
-            "objects": convert_objects(animation["objects"]),
-            "background": {**background, "objects": convert_objects(background["objects"])},
-        }
-
-    return {
-        **old,
-        "schema_version": 9,
-        "styles": [],
-        "animations": {id: convert(animation) for id, animation in old["animations"].items()},
-    }
+    return {**_convert_objects(old, convert), "schema_version": 9, "styles": []}
 
 
 def _from_9_to_10(old: Raw) -> Raw:
     """З'являється збільшення під час експорту."""
     return {**old, "schema_version": 10, "session": {**old["session"], "export_scale": 1}}
+
+
+def _from_10_to_11(old: Raw) -> Raw:
+    """З'являються стилі об'єктів."""
+    converted = _convert_objects(old, lambda obj: {**obj, "style_id": None})
+    return {**converted, "schema_version": 11}
+
+
+def _convert_objects(old: Raw, convert: Callable[[Raw], Raw]) -> Raw:
+    """Перетворює об'єкти всіх анімацій та їхніх фонів (фони є з формату 8)."""
+
+    def convert_animation(animation: Raw) -> Raw:
+        background = animation["background"]
+        return {
+            **animation,
+            "objects": [convert(obj) for obj in animation["objects"]],
+            "background": {**background, "objects": [convert(o) for o in background["objects"]]},
+        }
+
+    animations = {id: convert_animation(anim) for id, anim in old["animations"].items()}
+    return {**old, "animations": animations}
 
 
 _MIGRATIONS = {
@@ -259,4 +265,5 @@ _MIGRATIONS = {
     7: _from_7_to_8,
     8: _from_8_to_9,
     9: _from_9_to_10,
+    10: _from_10_to_11,
 }

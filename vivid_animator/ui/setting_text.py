@@ -1,9 +1,11 @@
-"""Налаштування шару словами: «прозорість 60 %, зсув X 5»."""
+"""Налаштування об'єктів і шарів словами: «прозорість 60 %, зсув X 5»."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+
+from ..core.model import Layer, SpriteObject
 
 _LABELS = {
     "mirrored": "відзеркалення",
@@ -15,6 +17,11 @@ _LABELS = {
     "offset_y": "зсув Y",
     "opacity": "прозорість",
 }
+
+
+def node_title(node: SpriteObject | Layer) -> str:
+    """Назва, з якої видно, об'єкт це чи шар."""
+    return f"📦 {node.name}" if isinstance(node, SpriteObject) else node.name
 
 
 def describe_settings(settings: Mapping[str, Any]) -> str:

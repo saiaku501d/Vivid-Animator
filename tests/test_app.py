@@ -39,7 +39,7 @@ from vivid_animator.core.model import (
     Trimming,
 )
 from vivid_animator.core.rendering import ImageCache
-from vivid_animator.core.styles import LayerRef, layers_to_link, styled_layers
+from vivid_animator.core.styles import NodeRef, layers_to_link, styled_nodes
 from vivid_animator.services.background import BackgroundRunner
 from vivid_animator.services.export import ExportService
 from vivid_animator.services.preview import PreviewService
@@ -684,7 +684,7 @@ def own_settings(workspace, path, **overrides):
 
 
 def linked(workspace):
-    return [styled.ref for styled in styled_layers(workspace.project)]
+    return [styled.ref for styled in styled_nodes(workspace.project)]
 
 
 def undoable_actions(app):
@@ -707,13 +707,17 @@ def undoable_actions(app):
         ("Налаштування шару", lambda: own_settings(workspace, NodePath(0, 0), opacity=5)),
         ("Скидання налаштувань шару", lambda: workspace.clear_overrides(NodePath(0, 0))),
         ("Новий стиль", lambda: workspace.set_style(Style("s", "Тіні", {"opacity": 60}, ("_B",)))),
-        ("Стиль шару", lambda: workspace.apply_style(NodePath(0, 0), "s")),
+        ("Стиль шару", lambda: workspace.apply_style([NodePath(0, 0)], "s")),
         ("Зміна стилю", lambda: workspace.set_style(Style("s", "Тіні", {"opacity": 40}, ("_B",)))),
         ("Виправлення за стилем", lambda: workspace.restore_styles(linked(workspace))),
-        ("Стиль шарів", lambda: workspace.apply_style(NodePath(0), None)),
+        (
+            "Стиль шарів",
+            lambda: workspace.apply_style([NodePath(0, 0), NodePath(0, 1)], None),
+        ),
+        ("Стиль об'єкта", lambda: workspace.apply_style([NodePath(0)], "s")),
         (
             "Пов'язування зі стилем",
-            lambda: workspace.link_layers(layers_to_link(workspace.project, "s"), "s"),
+            lambda: workspace.link_nodes(layers_to_link(workspace.project, "s"), "s"),
         ),
         ("Видалення стилю", lambda: workspace.delete_style("s")),
         ("Відокремлення шару", lambda: workspace.detach_layer(NodePath(0, 0), 2)),
@@ -1549,14 +1553,18 @@ def test_layer_menu(app):
         entries = [entry for entry in app.tree.menu_entries(path) if entry.enabled]
         return [entry.text.partition(" ")[2] for entry in entries]
 
-    assert available(NodePath(0)) == ["Налаштування об'єкта…", "Стиль усіх шарів"]
+    assert available(NodePath(0)) == [
+        "Налаштування об'єкта…",
+        "Стиль об'єкта",
+        "Надати стиль кожному шару",
+    ]
     assert available(NodePath(0, 0)) == ["Налаштування шару…", "Стиль", "Налаштування об'єкта…"]
     own_settings(workspace, NodePath(0, 0), opacity=5)
     choose(app.tree.menu_entries(NodePath(0, 0)), "Успадкувати все")
     assert workspace.animation.objects[0].layers[0].overrides == {}
 
 
-# --- Стилі шарів ---
+# --- Стилі ---
 
 
 def choose(entries, *texts):
@@ -1591,7 +1599,7 @@ def test_style_is_chosen_in_menu_and_deviation_is_shown_and_fixed(app):
     workspace.set_style(Style("s", "Тіні", {"opacity": 45}))
     assert style_values(app) == [60, 100]
     assert app.tree_rows()[0][0].endswith("🎨 Тіні   ⚠️ не за стилем: прозорість 60 % → 45 %")
-    assert panel._warning.isVisible() and "шарів: 1" in panel._warning.text()
+    assert panel._warning.isVisible() and panel._warning.text().endswith(": 1")
     app.click("Виправити")
     assert style_values(app) == [45, 100]
     assert not panel._warning.isVisible()
@@ -1600,10 +1608,10 @@ def test_style_is_chosen_in_menu_and_deviation_is_shown_and_fixed(app):
     own_settings(workspace, NodePath(0, 0), opacity=10)
     choose(tree.menu_entries(NodePath(0, 0)), "Виправити за стилем «Тіні»")
     assert style_values(app) == [45, 100]
-    choose(tree.menu_entries(NodePath(0)), "Стиль усіх шарів", "Тіні")
+    choose(tree.menu_entries(NodePath(0)), "Надати стиль кожному шару", "Тіні")
     assert style_values(app) == [45, 45]
     own_settings(workspace, NodePath(0, 1), opacity=10)
-    choose(tree.menu_entries(NodePath(0)), "Стиль усіх шарів", "Без стилю")
+    choose(tree.menu_entries(NodePath(0)), "Надати стиль кожному шару", "Без стилю")
     assert style_values(app) == [100, 10]  # від об'єкта та змінене вручну
     assert linked(workspace) == []
     workspace.undo()
@@ -1617,7 +1625,7 @@ def test_styles_of_background_layers(app):
     workspace.add_background_files([game_root(app) / "hero_B_01.png"])
     workspace.set_style(Style("s", "Далекий план", {"opacity": 30}, ("_B",)))
     assert len(layers_to_link(workspace.project, "s")) == 2  # шар анімації та її фону
-    workspace.link_layers(layers_to_link(workspace.project, "s"), "s")
+    workspace.link_nodes(layers_to_link(workspace.project, "s"), "s")
     app.tabs.setCurrentIndex(1)
     app.click("Виправити")
     assert workspace.animation.background.objects[0].layers[0].overrides == {"opacity": 30}
@@ -1632,34 +1640,126 @@ def test_style_in_layer_settings(app, layer_dialog):
 
     def choose_style(form):
         dialog = layer_dialog.dialog
-        dialog._styles.setCurrentIndex(1)
-        dialog._styles.activated.emit(1)
-        assert dialog._warning.isHidden()
+        dialog._style._choice.setCurrentIndex(1)
+        dialog._style._choice.activated.emit(1)
+        assert dialog._style._warning.isHidden()
         form._fields["opacity"].editor.setValue(50)
-        assert dialog._warning.text().endswith("прозорість 50 % → 60 %")
-        assert not dialog._warning.isHidden()
+        assert dialog._style._warning.text().endswith("прозорість 50 % → 60 %")
+        assert not dialog._style._warning.isHidden()
 
     layer_dialog.edit = choose_style
     app.click("Редагувати")
     layer = workspace.animation.objects[0].layers[0]
     assert (layer.style_id, layer.overrides) == ("s", {"opacity": 50, "mirrored": True})
 
-    layer_dialog.edit = lambda form: layer_dialog.dialog._restore.click()
+    layer_dialog.edit = lambda form: layer_dialog.dialog._style._restore.click()
     app.click("Редагувати")
     layer = workspace.animation.objects[0].layers[0]
     assert layer.overrides == {"opacity": 60, "mirrored": True}
 
     def remove_style(form):
         form._fields["opacity"].editor.setValue(50)
-        layer_dialog.dialog._styles.setCurrentIndex(0)
-        layer_dialog.dialog._styles.activated.emit(0)
+        layer_dialog.dialog._style._choice.setCurrentIndex(0)
+        layer_dialog.dialog._style._choice.activated.emit(0)
         assert form._fields["mirrored"].value() is False
-        assert layer_dialog.dialog._warning.isHidden()
+        assert layer_dialog.dialog._style._warning.isHidden()
 
     layer_dialog.edit = remove_style
     app.click("Редагувати")
     layer = workspace.animation.objects[0].layers[0]
     assert (layer.style_id, layer.overrides) == (None, {"opacity": 50})
+
+
+def test_object_style_is_chosen_followed_and_fixed(app, game):
+    app.add_ready_animation()
+    workspace, tree = app.workspace, app.tree
+    workspace.set_style(Style("g", "Привид", {"opacity": 50}))
+    workspace.set_style(Style("s", "Тіні", {"opacity": 60}))
+    choose(tree.menu_entries(NodePath(0, 1)), "Стиль", "Тіні")
+    choose(tree.menu_entries(NodePath(0)), "Стиль об'єкта", "Привид")
+    assert style_values(app) == [50, 60]
+    (menu,) = (entry for entry in tree.menu_entries(NodePath(0)) if "Стиль об" in entry.text)
+    assert [entry.text for entry in menu.children if entry.checked] == ["Привид"]
+    assert tree.topLevelItem(0).text(0).endswith("   🎨 Привид")
+
+    # Новий шар успадковує стиль об'єкта, хоч у стилю й немає суфіксів.
+    game("hero_X", 4)
+    app.find_layers()
+    assert sorted(style_values(app)) == [50, 50, 60]
+
+    workspace.set_style(Style("g", "Привид", {"opacity": 40}))
+    title = tree.topLevelItem(0).text(0)
+    assert title.endswith("🎨 Привид   ⚠️ не за стилем: прозорість 50 % → 40 %")
+    assert tree.topLevelItem(0).toolTip(0) == title
+    panel = app.tabs.widget(0)
+    assert panel._warning.text().endswith(": 1")
+    assert panel._warning.toolTip().startswith("📦 ")
+    app.click("Виправити")
+    assert sorted(style_values(app)) == [40, 40, 60]
+
+    choose(tree.menu_entries(NodePath(0)), "Стиль об'єкта", "Без стилю")
+    assert sorted(style_values(app)) == [60, 100, 100]
+
+
+def test_style_in_object_settings(app, monkeypatch):
+    app.add_ready_animation()
+    workspace = app.workspace
+    workspace.set_style(Style("g", "Привид", {"opacity": 50, "frame_range": "0-1"}))
+
+    def edit(steps, background=False):
+        def fill(dialog):
+            steps(dialog)
+            return True
+
+        monkeypatch.setattr(SpriteObjectDialog, "exec", fill)
+        app.click("Редагувати")
+        obj = workspace.animation.objects[0]
+        return obj.style_id, obj.settings
+
+    def pick(dialog, index):
+        dialog._style._choice.setCurrentIndex(index)
+        dialog._style._choice.activated.emit(index)
+
+    def choose_and_change(dialog):
+        pick(dialog, 1)
+        assert dialog._settings._fields["opacity"].value() == 50
+        assert dialog._style._warning.isHidden()
+        dialog._settings._fields["opacity"].editor.setValue(45)
+        assert "прозорість 45 % → 50 %" in dialog._style._warning.text()
+
+    app.tree.setCurrentItem(app.tree.topLevelItem(0))
+    assert edit(choose_and_change) == ("g", LayerSettings(opacity=45, frame_range="0-1"))
+    assert edit(lambda dialog: dialog._style._restore.click())[1].opacity == 50
+    assert edit(lambda dialog: pick(dialog, 0)) == (None, LayerSettings())
+
+
+def test_removed_style_resets_values_that_the_form_does_not_show(app):
+    """У фону немає полів для кадрів, але стиль міг їх задати."""
+    style = Style("g", "Привид", {"opacity": 50, "frame_range": "0-1"})
+    settings = LayerSettings(**style.settings)
+    obj = SpriteObject("o", "o", settings=settings, style_id="g")
+    dialog = SpriteObjectDialog(app.window, obj, [style], background=True)
+    assert dialog._style._warning.isHidden()
+    dialog._style._choice.setCurrentIndex(0)
+    dialog._style._choice.activated.emit(0)
+    assert dialog.result_object() == SpriteObject("o", "o")
+
+
+def test_objects_in_styles_dialog(app, styles_dialog):
+    app.add_ready_animation()
+    workspace, dialog = app.workspace, styles_dialog
+    workspace.set_style(Style("g", "Привид", {"opacity": 50}))
+    workspace.apply_style([NodePath(0)], "g")
+    dialog._refresh()
+    assert "(1)" in dialog._summary.text()
+    dialog.answer(settings={"opacity": 40})
+    dialog.press("Змінити")
+    ((name, change, marked),) = dialog.layer_rows()
+    assert (name[:2], change, marked) == ("📦 ", "прозорість 50 % → 40 %", True)
+    dialog.press("Виправити позначені (1)")
+    assert style_values(app) == [40, 40]
+    dialog.press("Видалити")
+    assert style_values(app) == [40, 40] and linked(workspace) == []
 
 
 def test_found_layers_get_style_by_suffix(app, game):
@@ -1692,7 +1792,7 @@ def styles_dialog(app, monkeypatch):
     dialog.answer, dialog.press = set_answer, press
     dialog.layer_rows = lambda: [
         (row.text(1), row.text(2), row.checkState(0) == Qt.CheckState.Checked)
-        for row in map(dialog._layers.topLevelItem, range(dialog._layers.topLevelItemCount()))
+        for row in map(dialog._nodes.topLevelItem, range(dialog._nodes.topLevelItemCount()))
     ]
     dialog.show()
     return dialog
@@ -1710,7 +1810,7 @@ def test_changed_style_offers_to_fix_only_layers_that_followed_it(app, styles_di
     assert [row[1:] for row in dialog.layer_rows()] == [("прозорість 100 % → 60 %", False)] * 4
     dialog.press("Позначити всі")
     dialog.press("Виправити позначені (4)")
-    assert "Усі пов'язані шари (4)" in dialog._summary.text()
+    assert "Усе пов'язане зі стилем (4)" in dialog._summary.text()
 
     # Один шар навмисно інший: після зміни стилю його не позначено, а решту – так.
     own_settings(workspace, NodePath(0, 1), opacity=80)
@@ -1726,7 +1826,7 @@ def test_changed_style_offers_to_fix_only_layers_that_followed_it(app, styles_di
     ]
 
     # Знята позначка не повертається після виправлення решти.
-    dialog._layers.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+    dialog._nodes.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
     dialog.press("Виправити позначені (2)")
     assert sorted(row[1:] for row in dialog.layer_rows()) == [
         (changed, False),
@@ -1740,10 +1840,10 @@ def test_changed_style_offers_to_fix_only_layers_that_followed_it(app, styles_di
 def test_double_click_in_styles_dialog_opens_animation(app, styles_dialog):
     app.add_ready_animation()
     app.workspace.set_style(Style("s", "Тіні", {"opacity": 60}))
-    app.workspace.link_layers([LayerRef(app.id_of("hero"), NodePath(0, 0))], "s")
+    app.workspace.link_nodes([NodeRef(app.id_of("hero"), NodePath(0, 0))], "s")
     app.workspace.select_animation(None)
     styles_dialog._refresh()
-    styles_dialog._layers.itemDoubleClicked.emit(styles_dialog._layers.topLevelItem(0), 0)
+    styles_dialog._nodes.itemDoubleClicked.emit(styles_dialog._nodes.topLevelItem(0), 0)
     assert app.workspace.animation.name == "hero"
 
 
