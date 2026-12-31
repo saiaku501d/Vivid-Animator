@@ -5,10 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt6.QtCore import QSignalBlocker, QSize, QStandardPaths
-from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -23,7 +21,7 @@ from ..core.model import FULL_SIZE, Trimming
 from ..services.export import ExportService
 from ..services.workspace import Workspace
 from .counter_box import CounterBox
-from .dialogs.save_animation import ask_save_path
+from .dialogs.save_animation import ask_matte, ask_save_path
 from .helpers import make_button
 
 _SQUARE_RATIOS = {
@@ -167,14 +165,14 @@ class ExportBar(QWidget):
         self._progress.setValue(done)
 
     def _start(self, target: Path | None = None) -> None:
-        workspace = self._workspace
+        workspace, id = self._workspace, self._workspace.animation_id
         self._exporter.start(
             workspace.project,
-            [workspace.animation_id],
+            [id],
             allow_still=True,
             trimming=workspace.session.trimming,
             scale=workspace.session.export_scale,
-            target=target,
+            files={id: target} if target else None,
             matte=self._matte,
         )
 
@@ -200,12 +198,10 @@ class ExportBar(QWidget):
         if target is None:
             return
         if not exporter_for(target).transparent and not animation.background.is_opaque:
-            color = QColorDialog.getColor(
-                QColor(self._matte), self, "Колір тла: у цьому форматі немає прозорості"
-            )
-            if not color.isValid():
+            matte = ask_matte(self, self._matte)
+            if matte is None:
                 return
-            self._matte = color.name()
+            self._matte = matte
         self._last_folder = target.parent
         self._last_extension = target.suffix[1:].lower()
         self._start(target)

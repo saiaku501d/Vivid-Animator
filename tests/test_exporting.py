@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 
 import av
 import pytest
@@ -10,10 +11,11 @@ from vivid_animator.core.exporting import (
     ExportError,
     export_animation,
     export_file_name,
+    files_in_folder,
     safe_file_names,
 )
 from vivid_animator.core.formats import EXPORTERS, enlarge
-from vivid_animator.core.model import FULL_SIZE, Animation, Layer, SpriteObject, Trimming
+from vivid_animator.core.model import FULL_SIZE, Animation, Layer, Project, SpriteObject, Trimming
 from vivid_animator.core.rendering import ImageCache
 
 
@@ -24,6 +26,25 @@ def export(game, tmp_path, *, still=False, keys=("x",), trimming=FULL_SIZE, scal
     path = tmp_path / export_file_name("v1.5", animation, **look)
     export_animation(animation, path, SpriteCatalog.scan(game.root), ImageCache(), **look)
     return path
+
+
+def test_files_in_a_chosen_folder():
+    animations = {
+        "1": Animation("x:y"),
+        "2": Animation("x?y", export_format="gif"),
+        "3": Animation("новий", export_format="apng"),  # формат з новішої програми
+        "4": Animation("зайва"),
+    }
+    project = Project(animations=animations)
+    ids = ["1", "2", "3"]
+
+    def names(export_format=None):
+        files = files_in_folder(Path("/f"), project, ids, export_format)
+        assert list(files) == ids and {path.parent for path in files.values()} == {Path("/f")}
+        return [path.name for path in files.values()]
+
+    assert names() == ["x_y.webp", "x_y (2).gif", "новий.apng"]
+    assert names("sticker") == ["x_y.webm", "x_y (2).webm", "новий.webm"]
 
 
 def total_duration(path):

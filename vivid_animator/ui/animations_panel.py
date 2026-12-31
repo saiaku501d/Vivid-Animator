@@ -30,6 +30,7 @@ from .dialogs.sorting import SortingDialog
 from .dialogs.styles import StylesDialog
 from .dialogs.tags import TagsDialog
 from .helpers import ask_text, confirm, make_button, showing_edit_errors
+from .mass_export import MassExport
 from .tag_filter import TagFilter
 
 
@@ -48,7 +49,6 @@ class AnimationsPanel(QWidget):
         layout.addWidget(self._build_global_group())
 
         workspace.changed.connect(self.refresh)
-        exporter.running_changed.connect(self._export_all.setDisabled)
 
     def _build_animations_group(self) -> QGroupBox:
         self._profiles = QComboBox()
@@ -116,9 +116,7 @@ class AnimationsPanel(QWidget):
         return group
 
     def _build_global_group(self) -> QGroupBox:
-        self._export_all = make_button(
-            "Зібрати всі (поточний профіль)", self._start_export_all, color="#D81B60", padding=10
-        )
+        self._mass_export = MassExport(self._workspace, self._exporter)
         group = QGroupBox("Глобальні дії")
         layout = QVBoxLayout(group)
         layout.addWidget(make_button("🗂️ Розкласти за назвою", self._distribute, color="#607D8B"))
@@ -128,7 +126,7 @@ class AnimationsPanel(QWidget):
         )
         layout.addWidget(make_button("🎨 Стилі", self._edit_styles, color="#009688"))
         layout.addWidget(QLabel("<hr>"))
-        layout.addWidget(self._export_all)
+        layout.addWidget(self._mass_export)
         return group
 
     # --- Відображення ---
@@ -225,6 +223,11 @@ class AnimationsPanel(QWidget):
             (
                 "🚀 Експортувати вибране",
                 self._export_selected,
+                bool(animations) and not self._exporter.is_running,
+            ),
+            (
+                "💾 Зберегти вибране як…",
+                self._save_selected,
                 bool(animations) and not self._exporter.is_running,
             ),
             (None, None, None),
@@ -370,25 +373,11 @@ class AnimationsPanel(QWidget):
 
     # --- Експорт ---
 
-    def _start_export_all(self) -> None:
-        project = self._workspace.project
-        everything = project.animations_in(Location(self._workspace.session.profile))
-        self._start_export(everything)
-
     def _export_selected(self) -> None:
-        project = self._workspace.project
-        selected = self._tree.selected_animations(project)
-        self._start_export(selected)
+        self._mass_export.export(self._tree.selected_animations(self._workspace.project))
 
-    def _start_export(self, animation_ids: list[str]) -> None:
-        workspace = self._workspace
-        self._exporter.start(
-            workspace.project,
-            animation_ids,
-            allow_still=False,
-            trimming=workspace.session.trimming,
-            scale=workspace.session.export_scale,
-        )
+    def _save_selected(self) -> None:
+        self._mass_export.save_as(self._tree.selected_animations(self._workspace.project))
 
 
 def _where(folder: Location, prompt: str) -> str:

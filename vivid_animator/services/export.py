@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -47,15 +47,15 @@ class ExportService(QObject):
         allow_still: bool,
         trimming: Trimming = FULL_SIZE,
         scale: int = 1,
-        target: Path | None = None,
+        files: Mapping[str, Path] | None = None,
         matte: str = "#FFFFFF",
     ) -> None:
         """Експортує анімації проєкту з указаними id.
 
         `allow_still` – чи зважати на «Режим одного кадру». Масовий експорт
         завжди зберігає анімації повністю.
-        `target` – файл для єдиної анімації замість звичайного місця, `matte` – колір,
-        що замінить прозорість, якщо тип файлу її не має.
+        `files` – куди зберегти кожну анімацію (за id) замість звичайного місця, `matte` –
+        колір, що замінить прозорість, якщо тип файлу її не має.
         """
         if self.is_running or not animation_ids:
             return
@@ -69,7 +69,7 @@ class ExportService(QObject):
                 allow_still,
                 trimming,
                 scale,
-                target,
+                files,
                 matte,
                 self._cancel,
             ),
@@ -87,28 +87,30 @@ class ExportService(QObject):
         allow_still: bool,
         trimming: Trimming,
         scale: int,
-        target: Path | None,
+        files: Mapping[str, Path] | None,
         matte: str,
         cancel: threading.Event,
     ) -> tuple[int, int]:
         """Працює у фоновому потоці. Повертає (збережено, пропущено)."""
-        if target is None:
+        if files is None:
             self._output_dir.mkdir(parents=True, exist_ok=True)
-        animations = {
-            project.full_name(project.animations[id]): project.animations[id]
-            for id in animation_ids
-        }
+        names = {id: project.full_name(project.animations[id]) for id in animation_ids}
+        file_names = safe_file_names(list(names.values()))
         saved = 0
-        for index, (name, file_name) in enumerate(safe_file_names(list(animations)).items(), 1):
-            animation = animations[name]
+        next_steps: dict[str, None] = {}  # однакові поради досить показати один раз
+        for index, (id, name) in enumerate(names.items(), 1):
+            animation = project.animations[id]
             try:
                 version = project.version(animation.version_id)
                 if version is None:
                     raise ExportError("не вибрано версію гри")
                 still = allow_still and animation.single_frame
-                path = target or self._output_dir / export_file_name(
-                    file_name, animation, still=still, trimming=trimming, scale=scale
-                )
+                if files is not None:
+                    path = files[id]
+                else:
+                    path = self._output_dir / export_file_name(
+                        file_names[name], animation, still=still, trimming=trimming, scale=scale
+                    )
                 backgrounds = background_source(version) if animation.background.objects else None
                 export_animation(
                     animation,
@@ -134,9 +136,11 @@ class ExportService(QObject):
                 saved += 1
                 self.message.emit(f"✅ Збережено: {path}")
                 if next_step := exporter_for(path).next_step:
-                    self.message.emit(f"ℹ️ {next_step}")
-            self.progress.emit(index, len(animations))
-        return saved, len(animations) - saved
+                    next_steps[next_step] = None
+            self.progress.emit(index, len(names))
+        for next_step in next_steps:
+            self.message.emit(f"ℹ️ {next_step}")
+        return saved, len(names) - saved
 
     def _on_done(self, result: tuple[int, int]) -> None:
         saved, skipped = result

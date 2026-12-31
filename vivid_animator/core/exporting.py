@@ -11,7 +11,7 @@ from PIL import Image
 
 from .catalog import SpriteCatalog
 from .formats import EXPORTERS, ExportError, enlarge, exporter_for
-from .model import FULL_SIZE, Alignment, Animation, Trimming
+from .model import FULL_SIZE, Alignment, Animation, Project, Trimming
 from .rendering import Cancelled, ImageCache
 from .scene import render_scene, scene_of
 
@@ -30,6 +30,26 @@ def export_file_name(
     size = "_min" if trimming.enabled else ""
     enlarged = f"_x{scale}" if scale > 1 else ""
     return f"{base}{frame}{size}{enlarged}.{exporter.extension}"
+
+
+def files_in_folder(
+    folder: Path, project: Project, animation_ids: Sequence[str], export_format: str | None = None
+) -> dict[str, Path]:
+    """Файли в обраному місці для кожної анімації за її id.
+
+    `export_format` замінює формати самих анімацій. На відміну від звичайного місця, назви
+    не містять виду експорту.
+    """
+    names = {id: project.full_name(project.animations[id]) for id in animation_ids}
+    file_names = safe_file_names(list(names.values()))
+    files = {}
+    for id, name in names.items():
+        key = export_format or project.animations[id].export_format
+        exporter = EXPORTERS.get(key)
+        # Невідомий формат відхилить сам експорт: решта анімацій має зберегтися.
+        extension = exporter.extension if exporter else key
+        files[id] = folder / f"{file_names[name]}.{extension}"
+    return files
 
 
 def export_animation(

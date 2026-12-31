@@ -1,11 +1,12 @@
-"""Вибір місця для разового збереження анімації."""
+"""Питання перед разовим збереженням анімації: місце й колір тла."""
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from pathlib import Path
 
-from PyQt6.QtWidgets import QFileDialog, QWidget
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QColorDialog, QFileDialog, QWidget
 
 from ..helpers import confirm
 
@@ -29,6 +30,14 @@ def ask_save_path(parent: QWidget, suggested: Path, types: Mapping[str, str]) ->
     if needs_question and not confirm(parent, f"Файл «{path.name}» уже існує. Замінити?"):
         return None
     return path
+
+
+def ask_matte(parent: QWidget, current: str) -> str | None:
+    """Колір, що замінить прозорість у форматі, який її не має. None – користувач скасував."""
+    color = QColorDialog.getColor(
+        QColor(current), parent, "Колір тла: у цьому форматі немає прозорості"
+    )
+    return color.name() if color.isValid() else None
 
 
 def with_extension(path: Path, initial: str, picked: str, known: Collection[str]) -> Path:

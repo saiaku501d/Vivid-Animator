@@ -60,6 +60,7 @@ from vivid_animator.ui.dialogs.layer import LayerDialog
 from vivid_animator.ui.dialogs.move import MoveDialog
 from vivid_animator.ui.dialogs.name_rules import NameRulesEditor
 from vivid_animator.ui.dialogs.save_animation import with_extension
+from vivid_animator.ui.dialogs.save_animations import SaveAnimationsDialog
 from vivid_animator.ui.dialogs.sprite_object import SpriteObjectDialog
 from vivid_animator.ui.dialogs.style import StyleDialog
 from vivid_animator.ui.dialogs.styles import StylesDialog
@@ -72,6 +73,7 @@ from vivid_animator.ui.export_bar import ExportBar
 from vivid_animator.ui.layer_tree import LayerTree, plan_drop
 from vivid_animator.ui.layers_panel import LayersPanel
 from vivid_animator.ui.main_window import MainWindow
+from vivid_animator.ui.mass_export import MassExport
 from vivid_animator.ui.objects_tabs import ObjectsTabs
 from vivid_animator.ui.outline import Outline, draw_outline
 from vivid_animator.ui.player import Player
@@ -827,6 +829,152 @@ def test_video_asks_for_a_background(app, save_dialog, monkeypatch):
     save_dialog.path = ""
     app.click("Зберегти як")
     assert save_dialog.suggested.name == "hero_frame0.webp"
+
+
+@pytest.fixture
+def save_many(monkeypatch):
+    """Заповнює вікно масового збереження: `steps` – дії з діалогом по черзі."""
+
+    def install(*steps):
+        def run(dialog):
+            for step in steps:
+                step(dialog)
+            return dialog.result()
+
+        monkeypatch.setattr(SaveAnimationsDialog, "exec", run)
+
+    return install
+
+
+def pick_format(dialog, key):
+    dialog._format.setCurrentIndex(dialog._format.findData(key))
+
+
+def test_all_animations_are_saved_to_a_chosen_folder_once(app, save_many, monkeypatch, tmp_path):
+    folder = tmp_path / "Для чату"
+    folder.mkdir()
+    app.add_ready_animation("a")
+    app.workspace.update_animation(single_frame=True, target_frame=2)  # масовий бере всю
+    app.workspace.duplicate_animation("a:b")
+    app.workspace.update_animation(export_format="gif")
+    app.workspace.add_animation("порожня")
+    app.workspace.set_trimming(Trimming(True))
+    project = app.workspace.project
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(folder))
+    questions, answers = [], []
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args: questions.append(args[2]) or answers.pop()
+    )
+
+    save_many(lambda d: d._browse(), lambda d: d.accept())
+    app.click("Зберегти всі як")
+    assert exported(app) == []
+    assert sorted(path.name for path in folder.iterdir()) == ["a.webp", "a_b.gif"]
+    assert any("Пропущено порожня" in message for message in app.messages)
+    assert questions == []
+
+    # Папку запам'ятано. Відмова замінити файли лишає вікно відкритим.
+    seen = []
+
+    def refuse(dialog):
+        seen.append(dialog.choice.folder)
+        answers.append(QMessageBox.StandardButton.No)
+        dialog.accept()
+        seen.append(dialog.result())
+
+    def choose_gif(dialog):
+        pick_format(dialog, "gif")
+        answers.append(QMessageBox.StandardButton.Yes)
+        dialog.accept()
+
+    save_many(refuse, choose_gif)
+    app.click("Зберегти всі як")
+    assert exported(app) == []
+    assert seen == [str(folder), 0]
+    assert "a.webp" in questions[0] and "a_b.gif" in questions[0]
+    assert "a.webp" not in questions[1] and "a_b.gif" in questions[1]
+    assert sorted(path.name for path in folder.iterdir()) == ["a.gif", "a.webp", "a_b.gif"]
+
+    app.click("Зібрати всі")  # звичайне місце й формати не змінилися
+    assert exported(app) == ["a_b_min.gif", "a_min.webp"]
+    assert app.workspace.project == project
+
+
+def test_mass_saving_needs_an_existing_folder(app, save_many, monkeypatch, tmp_path):
+    app.add_ready_animation()
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    for text in ("", "відносна", str(tmp_path / "немає")):
+        save_many(lambda d, text=text: d._folder.setText(text), lambda d: d.accept())
+        app.click("Зберегти всі як")
+        assert not app.exporter.is_running
+    assert len(warnings) == 3
+
+    save_many(lambda d: d._folder.setText(f'"{tmp_path}"'), lambda d: d.accept())
+    app.click("Зберегти всі як")  # шлях із Провідника буває в лапках
+    exported(app)
+    assert (tmp_path / "hero.webp").exists() and len(warnings) == 3
+
+
+def test_mass_saving_to_other_formats(app, save_many, monkeypatch, tmp_path):
+    app.add_ready_animation("a")
+    app.workspace.update_background(color="#FF0000")
+    app.workspace.duplicate_animation("b")
+    app.workspace.set_export_scale(3)
+    colors, asked = [QColor("#112233"), QColor()], []
+
+    def choose(initial, parent, title):
+        asked.append(initial.name())
+        return colors.pop()
+
+    monkeypatch.setattr(QColorDialog, "getColor", choose)
+
+    def save(key):
+        save_many(
+            lambda d: d._folder.setText(str(tmp_path)),
+            lambda d: pick_format(d, key),
+            lambda d: sizes.append(d._size.text()),
+            lambda d: d.accept(),
+        )
+        app.click("Зберегти всі як")
+        exported(app)
+
+    sizes = []
+    save("mp4")
+    assert asked == []  # заливка закриває кадр, тож колір тла не потрібен
+    app.workspace.update_background(color="")
+    for path in tmp_path.glob("*.mp4"):
+        path.unlink()
+    save("mp4")  # колір не вибрали
+    assert asked == ["#ffffff"] and not list(tmp_path.glob("*.mp4"))
+    save("mp4")
+    assert sorted(path.name for path in tmp_path.glob("*.mp4")) == ["a.mp4", "b.mp4"]
+
+    save("sticker")
+    assert sorted(path.name for path in tmp_path.glob("*.webm")) == ["a.webm", "b.webm"]
+    assert sum("@Stickers" in message for message in app.messages) == 1
+    assert sizes == ["повний, збільшення ×3"] * 3 + ["за вимогами Telegram"]
+
+
+def test_only_selected_animations_are_saved_elsewhere(app, save_many, tmp_path):
+    app.add_ready_animation("a")
+    app.workspace.duplicate_animation("b")
+    app.workspace.select_animation(app.id_of("a"))
+    save_many(lambda d: d._folder.setText(str(tmp_path)), lambda d: d.accept())
+    app.window.findChild(AnimationsPanel)._save_selected()
+    exported(app)
+    assert [path.name for path in tmp_path.glob("*.webp")] == ["a.webp"]
+
+
+def test_mass_export_waits_for_animations_and_for_the_running_export(app):
+    buttons = app.window.findChild(MassExport).findChildren(QPushButton)
+    assert [button.isEnabled() for button in buttons] == [False, False]
+    app.add_ready_animation()
+    assert [button.isEnabled() for button in buttons] == [True, True]
+    app.click("Зібрати всі")
+    assert [button.isEnabled() for button in buttons] == [False, False]
+    exported(app)
+    assert [button.isEnabled() for button in buttons] == [True, True]
 
 
 def shown_size(app):
