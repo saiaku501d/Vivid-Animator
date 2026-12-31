@@ -7,8 +7,7 @@ from collections.abc import Sequence
 from PIL import Image
 
 from .model import Trimming
-
-Area = tuple[int, int, int, int]  # ліва, верхня, права, нижня межі
+from .rendering import Area
 
 
 def trim(images: Sequence[Image.Image | None], trimming: Trimming) -> list[Image.Image | None]:

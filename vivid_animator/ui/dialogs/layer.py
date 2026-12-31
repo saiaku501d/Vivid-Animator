@@ -5,22 +5,25 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QVBoxLayout,
     QWidget,
 )
 
 from ...core.model import Layer, SpriteObject, Style
+from ..dialog_preview import main_column
 from ..helpers import dialog_buttons, make_button
 from .settings_form import SettingsForm
 from .style_picker import StylePicker
 
 
 class LayerDialog(QDialog):
+    changed = pyqtSignal()
+
     def __init__(
         self,
         parent: QWidget,
@@ -60,11 +63,13 @@ class LayerDialog(QDialog):
         bottom.addStretch()
         bottom.addWidget(dialog_buttons(self))
 
-        layout = QVBoxLayout(self)
+        layout = main_column(self)
         layout.addWidget(hint)
         layout.addWidget(self._style)
         layout.addWidget(self._form)
+        layout.addStretch()
         layout.addLayout(bottom)
+        self._form.changed.connect(self.changed)
 
     def result_layer(self) -> Layer:
         return replace(

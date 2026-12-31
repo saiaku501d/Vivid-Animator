@@ -14,7 +14,10 @@ from vivid_animator.core.model import (
     GameVersion,
     Layer,
     LayerSettings,
+    LayerSwitch,
     Location,
+    NameMatch,
+    NameRule,
     Project,
     Session,
     SpriteObject,
@@ -79,6 +82,9 @@ DOCUMENT = Document(
         tag_groups=(TagGroup("Люди", ("Герой", "Аой")), TagGroup("", ("Ніде не вжитий",))),
         naming_rules={"_J": "куртка"},
         styles=(Style("s1", "Тіні", {"opacity": 60, "mirrored": False}, ("_S", "_shadow")),),
+        switches=(
+            LayerSwitch("Одяг", (NameRule(NameMatch.SUFFIX, "J"), NameRule(NameMatch.START, "a"))),
+        ),
     ),
     Session("Інший", "v1", frozenset({Location("Інший", ("А",))}), Trimming(True, 2.0), 4),
 )
@@ -383,3 +389,30 @@ def test_tenth_format_is_upgraded(repository):
         del owner["objects"][0]["style_id"]
     write(repository, {**raw, "schema_version": 10})
     assert repository.load() == document
+
+
+def test_eleventh_format_is_upgraded(repository):
+    """Формат, що був до перемикачів шарів."""
+    raw = encode(Document())
+    del raw["switches"]
+    write(repository, {**raw, "schema_version": 11})
+    assert repository.load() == Document()
+
+
+def test_twelfth_format_is_upgraded(repository):
+    """Формат, у якому тип умови перемикача визначали зірочки й розділювач."""
+    raw = encode(Document())
+    patterns = ["hero_fx", "_J", "*fx*", "mob*", "*", "hero*_B", "*_B"]
+    raw["switches"] = [{"name": "Усе", "patterns": patterns}]
+    write(repository, {**raw, "schema_version": 12})
+    (switch,) = repository.load().project.switches
+    assert switch.name == "Усе"
+    assert [(rule.match.name, rule.text) for rule in switch.rules] == [
+        ("START", "hero_fx"),
+        ("SUFFIX", "_J"),
+        ("CONTAINS", "fx"),
+        ("START", "mob"),
+        ("WILDCARD", "*"),
+        ("WILDCARD", "hero*_B"),
+        ("WILDCARD", "*_B"),
+    ]

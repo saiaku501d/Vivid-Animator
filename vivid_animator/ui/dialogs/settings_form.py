@@ -147,6 +147,8 @@ class SettingsForm(QWidget):
 class StyleForm(QWidget):
     """Налаштування стилю: галочка ліворуч показує, чи визначає його стиль."""
 
+    changed = pyqtSignal()
+
     def __init__(self, settings: Mapping[str, Any]):
         super().__init__()
         self._fields = _make_fields()
@@ -165,6 +167,8 @@ class StyleForm(QWidget):
             field.editor.setEnabled(name in settings)
             self._included[name] = box
             form.addRow(box, field.editor)
+            for signal in (field.changed, box.toggled):
+                signal.connect(lambda *_: self.changed.emit())
 
     def settings(self) -> dict[str, Any]:
         return {

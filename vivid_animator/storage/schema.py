@@ -18,7 +18,10 @@ from ..core.model import (
     GameVersion,
     Layer,
     LayerSettings,
+    LayerSwitch,
     Location,
+    NameMatch,
+    NameRule,
     Project,
     Session,
     SortingRule,
@@ -41,6 +44,7 @@ def encode(document: Document) -> Raw:
         "naming_rules": dict(project.naming_rules),
         "sorting_rules": [asdict(rule) for rule in project.sorting_rules],
         "styles": [asdict(style) for style in project.styles],
+        "switches": [asdict(switch) for switch in project.switches],
         "name_separator": project.name_separator,
         "folders": _encode_locations(project.folders),
         "tag_groups": [asdict(group) for group in project.tag_groups],
@@ -79,6 +83,7 @@ def decode(raw: Raw) -> Document:
         naming_rules=dict(raw["naming_rules"]),
         sorting_rules=tuple(SortingRule(**rule) for rule in raw["sorting_rules"]),
         styles=tuple(_style(style) for style in raw["styles"]),
+        switches=tuple(_switch(switch) for switch in raw["switches"]),
     )
     return Document(
         project=with_all_folders(project),
@@ -163,6 +168,11 @@ def _layer(raw: Raw) -> Layer:
 def _style(raw: Raw) -> Style:
     _check_settings(raw["settings"])
     return Style(**{**raw, "suffixes": tuple(raw["suffixes"])})
+
+
+def _switch(raw: Raw) -> LayerSwitch:
+    rules = (NameRule(NameMatch(rule["match"]), rule["text"]) for rule in raw["rules"])
+    return LayerSwitch(raw["name"], tuple(rules))
 
 
 def _check_settings(settings: Raw) -> None:

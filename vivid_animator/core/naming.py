@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fnmatch
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from functools import lru_cache
 
@@ -117,6 +119,20 @@ def suffix_position(name: str, suffix: str, naming: FileNaming) -> int | None:
     if not suffix or position < 0 or not is_part_end(name, position + len(suffix), naming):
         return None
     return position
+
+
+@lru_cache(maxsize=512)
+def pattern_matcher(pattern: str) -> Callable[[str], bool]:
+    """Шаблон без `*`, `?` чи `[` – це початок назви, напр. скопійований з Vivid Inspector.
+
+    Назву треба передавати малими літерами. Коли вона містить папки, шаблон може
+    описувати і весь шлях, і саму назву файлу.
+    """
+    pattern = pattern.lower()
+    if not any(char in pattern for char in "*?["):
+        pattern += "*"
+    match = re.compile(fnmatch.translate(pattern)).match
+    return lambda name: bool(match(name) or match(name.rpartition("/")[2]))
 
 
 def _char_class(chars: str) -> str:

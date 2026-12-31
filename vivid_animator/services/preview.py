@@ -10,9 +10,11 @@ from PIL import Image
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
 
-from ..core.rendering import Cancelled, ImageCache
-from ..core.scene import Scene, render_scene
+from ..core.model import Animation
+from ..core.rendering import NO_HIGHLIGHT, Area, Cancelled, Highlight, ImageCache
+from ..core.scene import Scene, render_scene, scene_of
 from .background import BackgroundRunner
+from .workspace import Workspace
 
 _DEBOUNCE_MS = 30
 
@@ -24,14 +26,44 @@ class PreviewRequest:
     animation_id: str
     scene: Scene
     frames: Sequence[int]
-    highlight_key: str | None = None
-    highlight_background: bool = False
+    highlight: Highlight = NO_HIGHLIGHT
+
+
+@dataclass(frozen=True)
+class PreviewFrame:
+    image: QImage | None  # None – на кадрі нічого не видно
+    outlined: Sequence[Area]  # межі шару `highlight.outlined`; порожньо – на кадрі його немає
+
+
+def preview_request(
+    workspace: Workspace, animation: Animation, highlight: Highlight = NO_HIGHLIGHT
+) -> PreviewRequest | None:
+    """`animation` – вибрана анімація, можливо, з іще не збереженими змінами.
+
+    None – файли гри ще не прочитано або їх немає.
+    """
+    if workspace.catalog is None:
+        return None
+    return PreviewRequest(
+        animation_id=workspace.animation_id,
+        scene=scene_of(
+            animation,
+            workspace.catalog,
+            workspace.backgrounds,
+            alignment=workspace.version.alignment,
+            trimming=workspace.session.trimming,
+        ),
+        frames=(animation.target_frame,)
+        if animation.single_frame
+        else range(animation.frames_count),
+        highlight=highlight,
+    )
 
 
 class PreviewService(QObject):
     """Малює останній запит; попередній, якщо ще не готовий, скасовує."""
 
-    ready = pyqtSignal(object, object)  # PreviewRequest, list[QImage | None]
+    ready = pyqtSignal(object, object)  # PreviewRequest, list[PreviewFrame]
     message = pyqtSignal(str)
 
     def __init__(self, runner: BackgroundRunner, cache: ImageCache, parent: QObject | None = None):
@@ -43,6 +75,10 @@ class PreviewService(QObject):
         # Коли швидко крутять лічильник, малюється лише останнє значення.
         self._debounce = QTimer(self, singleShot=True, interval=_DEBOUNCE_MS)
         self._debounce.timeout.connect(self._start)
+
+    def independent(self) -> PreviewService:
+        """Ще одне прев'ю з тими самими зображеннями в пам'яті, що не заважає цьому."""
+        return PreviewService(self._runner, self._cache)
 
     def request(self, request: PreviewRequest | None) -> None:
         """None – прев'ю більше не потрібне."""
@@ -63,23 +99,27 @@ class PreviewService(QObject):
         cancel = self._cancel = threading.Event()
         warnings: list[str] = []
 
-        def work() -> list[QImage | None]:
+        def work() -> list[PreviewFrame]:
+            outlined: list[list[Area]] = [[] for _ in request.frames]
             images = render_scene(
                 request.scene,
                 request.frames,
                 self._cache,
-                highlight_key=request.highlight_key,
-                highlight_background=request.highlight_background,
+                highlight=request.highlight,
+                on_outlined=lambda index, area: outlined[index].append(area),
                 is_cancelled=cancel.is_set,
                 on_warning=warnings.append,
             )
-            return [_to_qimage(image) if image else None for image in images]
+            return [
+                PreviewFrame(_to_qimage(image) if image else None, areas)
+                for image, areas in zip(images, outlined, strict=True)
+            ]
 
-        def done(images: list[QImage | None]) -> None:
+        def done(frames: list[PreviewFrame]) -> None:
             if not cancel.is_set():
                 for warning in warnings:
                     self.message.emit(warning)
-                self.ready.emit(request, images)
+                self.ready.emit(request, frames)
 
         def failed(error: BaseException) -> None:
             if not cancel.is_set() and not isinstance(error, Cancelled):

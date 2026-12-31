@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QPoint, QRectF, Qt
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -31,7 +31,10 @@ from vivid_animator.core.model import (
     FileNaming,
     FramePosition,
     LayerSettings,
+    LayerSwitch,
     Location,
+    NameMatch,
+    NameRule,
     SortingRule,
     SpriteObject,
     Style,
@@ -49,24 +52,32 @@ from vivid_animator.ui import animations_panel, helpers
 from vivid_animator.ui.animation_tree import AnimationTree
 from vivid_animator.ui.animations_panel import AnimationsPanel
 from vivid_animator.ui.counter_box import CounterBox
+from vivid_animator.ui.dialog_preview import DialogPreview
 from vivid_animator.ui.dialogs import tags
 from vivid_animator.ui.dialogs.assign_tags import AssignTagsDialog
 from vivid_animator.ui.dialogs.distribute import DistributeDialog
 from vivid_animator.ui.dialogs.layer import LayerDialog
 from vivid_animator.ui.dialogs.move import MoveDialog
+from vivid_animator.ui.dialogs.name_rules import NameRulesEditor
 from vivid_animator.ui.dialogs.save_animation import with_extension
 from vivid_animator.ui.dialogs.sprite_object import SpriteObjectDialog
 from vivid_animator.ui.dialogs.style import StyleDialog
 from vivid_animator.ui.dialogs.styles import StylesDialog
+from vivid_animator.ui.dialogs.switches import SwitchesDialog
 from vivid_animator.ui.dialogs.tags import TagsDialog
 from vivid_animator.ui.dialogs.version_rules import VersionRulesDialog
 from vivid_animator.ui.drop_tree import Where
 from vivid_animator.ui.edit_menu import EditMenu
 from vivid_animator.ui.export_bar import ExportBar
 from vivid_animator.ui.layer_tree import LayerTree, plan_drop
+from vivid_animator.ui.layers_panel import LayersPanel
 from vivid_animator.ui.main_window import MainWindow
 from vivid_animator.ui.objects_tabs import ObjectsTabs
+from vivid_animator.ui.outline import Outline, draw_outline
+from vivid_animator.ui.player import Player
 from vivid_animator.ui.preview_panel import PreviewPanel
+from vivid_animator.ui.setting_text import describe_numbers
+from vivid_animator.ui.switch_bar import SwitchBar
 from vivid_animator.ui.tag_filter import TagFilter
 from vivid_animator.ui.tag_tree import group_drop_index, tag_drop_place
 
@@ -98,6 +109,7 @@ class App:
         )
         self.animations = self.window.findChild(AnimationTree)
         self.preview = self.window.findChild(PreviewPanel)
+        self.player = self.preview._player
         self.workspace.start()
         self.window.show()
 
@@ -212,7 +224,7 @@ def test_from_empty_project_to_exported_file(app, answer):
     app.click("Знайти файли")
     wait_until(lambda: app.tree_rows() == [["hero_B", "hero_J"]])
     assert app.workspace.animation.frames_count == 4
-    wait_until(lambda: len(app.preview._frames) == 4)
+    wait_until(lambda: len(app.player.frames) == 4)
 
     app.click("Зібрати ПОТОЧНУ")
     wait_until(lambda: not app.exporter.is_running)
@@ -257,19 +269,19 @@ def test_duplicate_name_shows_warning(app, answer, monkeypatch):
 
 def test_checkbox_toggles_layer_and_preview_follows(app):
     app.add_ready_animation()
-    wait_until(lambda: app.preview._frames)
-    before = app.preview._frames
+    wait_until(lambda: app.player.frames)
+    before = app.player.frames
     app.tree.topLevelItem(0).child(1).setCheckState(0, Qt.CheckState.Unchecked)
     wait_until(lambda: not app.workspace.animation.objects[0].layers[1].enabled)
-    wait_until(lambda: app.preview._frames is not before)
-    assert app.preview._frames[0].toImage().pixelColor(0, 0).name() == "#ff0000"
+    wait_until(lambda: app.player.frames is not before)
+    assert app.player.frames[0].toImage().pixelColor(0, 0).name() == "#ff0000"
 
 
 def test_selected_layer_is_highlighted_and_selection_survives_edits(app):
     app.add_ready_animation()
-    wait_until(lambda: app.preview._frames)
+    wait_until(lambda: app.player.frames)
     app.tree.setCurrentItem(app.tree.topLevelItem(0).child(1))
-    wait_until(lambda: app.preview._frames[0].toImage().pixelColor(0, 0).red() > 100)
+    wait_until(lambda: app.player.frames[0].toImage().pixelColor(0, 0).red() > 100)
 
     app.workspace.set_node_enabled(NodePath(0, 0), False)
     assert app.tree.selected_path() == NodePath(0, 1)
@@ -277,6 +289,340 @@ def test_selected_layer_is_highlighted_and_selection_survives_edits(app):
     assert app.tree.selected_path() == NodePath(0, 0)
     app.workspace.remove_node(NodePath(0, 0))
     assert app.tree.selected_path() is None
+
+
+def test_leaving_an_animation_with_a_selected_layer(app, game):
+    """Назву вибраного шару шукали в новій анімації, хоча дерево ще показувало стару."""
+    game("mob_A", 2)
+    app.add_ready_animation("mob", "mob*")
+    app.add_ready_animation("hero", "hero*")
+    selected = []
+    app.tabs.layer_selected.connect(lambda key, in_background: selected.append(key))
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(1))
+    assert selected == ["hero_j"]
+
+    app.workspace.select_animation(app.id_of("mob"))  # другого шару там немає
+    app.workspace.select_animation(app.id_of("hero"))
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(0))
+    app.workspace.select_animation(app.id_of("mob"))  # а перший є, але інший
+    app.workspace.select_animation(None)
+    assert selected == ["hero_j", None, None, "hero_b", None, None]
+
+
+def test_selected_layer_is_outlined_where_it_appears(app, game):
+    """Іскра: один піксель на двох кадрах із шести, до того ж закритий іншим шаром."""
+    game("hero_A", 6, size=(8, 8))
+    game("hero_spark", [2, 3], size=(8, 8), color=(0, 0, 0, 0))
+    for file in game_root(app).glob("hero_spark_*.png"):
+        image = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+        image.putpixel((5, 4), (255, 255, 255, 9))
+        image.save(file)
+    app.add_ready_animation()
+    workspace, preview, player = app.workspace, app.preview, app.player
+    names = app.layers()[0]
+    workspace.move_layer(NodePath(0, names.index("hero_spark")), 0, 0)
+    assert preview._appearance.text() == ""
+
+    app.tree.setCurrentItem(app.tree.topLevelItem(0).child(0))
+    wait_until(lambda: preview._appearance.text() == "на кадрах 2–3")
+    player._playback.stop()
+    assert [outline.present for outline in player.outlines] == [
+        False,
+        False,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert all(outline.areas[0].getRect() == (5, 4, 1, 1) for outline in player.outlines)
+
+    def red_line_near_spark():
+        picture = player.pixmap().toImage()
+        side = picture.width() / 8
+        row = round(4.5 * side)
+        colors = {
+            picture.pixelColor(x, row).name() for x in range(round(4 * side), picture.width())
+        }
+        return "#ff1744" in colors
+
+    player.show_frame(2)
+    assert red_line_near_spark()
+    preview._highlight.setChecked(False)
+    wait_until(lambda: preview._appearance.text() == "")
+    player._playback.stop()
+    assert not red_line_near_spark()
+
+    preview._highlight.setChecked(True)
+    workspace.set_node_enabled(NodePath(0, 0), False)
+    wait_until(lambda: preview._appearance.text() == "приховано")
+    workspace.set_node_enabled(NodePath(0, 0), True)
+    own_settings(workspace, NodePath(0, 0), offset_x=50)
+    wait_until(lambda: preview._appearance.text() == "не видно ніде")
+    own_settings(workspace, NodePath(0, 0))
+    workspace.update_animation(single_frame=True, target_frame=0)
+    wait_until(lambda: preview._appearance.text() == "не видно на цьому кадрі")
+
+
+def test_outline_is_visible_around_a_pixel_and_at_the_edge():
+    def drawn(area, scale=1.0):
+        image = QImage(100, 100, QImage.Format.Format_RGB32)
+        image.fill(QColor("black"))
+        painter = QPainter(image)
+        draw_outline(painter, Outline([QRectF(*area)]), QRectF(0, 0, 100, 100), scale)
+        painter.end()
+        points = [(x, y) for x in range(100) for y in range(100)]
+        red = [point for point in points if image.pixelColor(*point).name() == "#ff1744"]
+        columns, rows = {x for x, _ in red}, {y for _, y in red}
+        return min(columns), min(rows), max(columns), max(rows)
+
+    for pixel in ((50, 50, 1, 1), (0, 0, 1, 1), (99, 99, 1, 1)):
+        left, top, right, bottom = drawn(pixel)
+        assert right - left >= 20 and bottom - top >= 20  # помітна довкола одного пікселя
+    assert drawn((5, 5, 1, 1), scale=10) == drawn((50, 50, 10, 10))
+    left, top, right, bottom = drawn((0, 0, 100, 100))
+    assert left >= 0 and top >= 0 and right <= 99 and bottom <= 99  # видно всі чотири боки
+
+
+def test_frame_numbers_are_described_briefly():
+    assert describe_numbers([4]) == "4"
+    assert describe_numbers([0, 3, 4, 5]) == "0, 3–5"
+    assert describe_numbers([0, 2, 4, 6, 8]) == "0, 2, 4…"
+
+
+def test_layers_with_too_few_frames_are_marked(app, game):
+    game("hero_K", 2)
+    app.add_ready_animation()
+    workspace, short = app.workspace, NodePath(0, 2)
+    assert app.tree_rows() == [["hero_B", "hero_J", "hero_K   🎞️ 2 з 4 кадр."]]
+    item = app.tree.topLevelItem(0)
+    assert "коротших шарів: 1" in item.text(0)
+    assert item.child(2).font(0).italic() and not item.child(1).font(0).italic()
+    assert "2–3" in item.child(2).toolTip(0) and "Зникає на кадрі: 2" in item.child(2).toolTip(0)
+
+    workspace.update_animation(frames_count=5)  # більше, ніж має будь-який шар
+    assert [("🎞️" in row) for row in app.tree_rows()[0]] == [True, True, True]
+    workspace.update_animation(frames_count=2)
+    assert app.tree_rows() == [["hero_B", "hero_J", "hero_K"]]
+    assert "коротших" not in app.tree.topLevelItem(0).text(0)
+
+    workspace.update_animation(frames_count=4)
+    own_settings(workspace, short, end_frame=2)
+    assert "🎞️" not in app.tree_rows()[0][2]
+    own_settings(workspace, short, freeze_last=True)
+    assert "🎞️" not in app.tree_rows()[0][2]
+
+
+def switch_button(app, index):
+    toolbar = app.window.findChild(SwitchBar)._toolbar
+    return toolbar.widgetForAction(toolbar.actions()[index])
+
+
+def suffix_switch(name, *suffixes):
+    return LayerSwitch(name, tuple(NameRule(NameMatch.SUFFIX, text) for text in suffixes))
+
+
+def enabled_layers(app):
+    objects = app.workspace.animation.objects
+    return [layer.key for obj in objects for layer in obj.layers if layer.enabled]
+
+
+def test_switch_hides_and_shows_its_layers(app, game):
+    game("hero_J2", 4)
+    app.add_ready_animation()
+    workspace = app.workspace
+    workspace.set_switches([suffix_switch("Куртки", "J"), suffix_switch("Ефекти", "fx")])
+    jackets, effects = switch_button(app, 0), switch_button(app, 1)
+    assert "👁" in jackets.text() and "hero_J2" in jackets.toolTip()
+    assert not effects.isEnabled()  # таких шарів в анімації немає
+
+    QTest.mouseClick(jackets, Qt.MouseButton.LeftButton)
+    assert enabled_layers(app) == ["hero_B"]
+    assert "🚫" in jackets.text()
+    assert "Куртки" in workspace.undo_label
+    wait_until(lambda: len(app.player.frames) == 4)
+
+    QTest.mouseClick(jackets, Qt.MouseButton.LeftButton)
+    assert enabled_layers(app) == ["hero_B", "hero_J", "hero_J2"]
+    workspace.set_node_enabled(NodePath(0, 1), False)
+    QTest.mouseClick(jackets, Qt.MouseButton.LeftButton)
+    assert enabled_layers(app) == ["hero_B"]
+    workspace.undo()  # повертає саме те, що було, а не показує все
+    assert enabled_layers(app) == ["hero_B", "hero_J2"]
+
+    workspace.add_animation("порожня")
+    assert not jackets.isEnabled()
+    workspace.set_switches([])
+    assert app.window.findChild(SwitchBar)._toolbar.actions() == []
+
+
+def rule_rows(dialog):
+    return dialog.findChild(NameRulesEditor)._rows
+
+
+def drawn_in(dialog):
+    """Прев'ю діалогу, коли воно намалює поточний стан вікна."""
+    player = dialog.findChild(Player)
+    QTest.qWait(120)  # довше за затримку між зміною у вікні й запитом
+    wait_until(lambda: player.frames)
+    return player
+
+
+def test_switches_are_edited_rule_by_rule(app, monkeypatch):
+    app.add_ready_animation()
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+
+    def fill(dialog):
+        dialog._name.setText("Куртки")
+        dialog._name.textEdited.emit("Куртки")
+        dialog.accept()
+        assert len(warnings) == 1 and dialog.result() == 0  # умови ще немає
+
+        (row,) = rule_rows(dialog)
+        row._match.setCurrentIndex(list(NameMatch).index(NameMatch.SUFFIX))
+        row.text.setText(" J ")
+        assert row._count.text() == "шарів: 1"
+        assert [r.text(1) for r, _ in dialog._rows] == ["", "має суфікс J"]
+        QTest.keyClick(row.text, Qt.Key.Key_Return)  # не закриває вікно, а додає рядок
+        assert len(rule_rows(dialog)) == 2 and dialog.result() == 0
+
+        # Умова з назви вибраного шару стає на місце порожнього рядка.
+        dialog._add()
+        assert dialog.current.rules == ()
+        dialog._layers.setCurrentItem(dialog._rows[0][0])
+        dialog._fill_suggestions()
+        texts = [action.text() for action in dialog._suggestions.actions()]
+        assert texts[0] == "має суфікс _B   (шарів: 1)"
+        assert texts[-1] == "починається з hero   (шарів: 2)"
+        dialog._suggestions.actions()[-1].trigger()
+        assert len(rule_rows(dialog)) == 1
+        dialog._add()  # перемикач без назви й умов просто зникне
+
+        dialog._list.setCurrentRow(0)  # повернення показує введене раніше
+        assert [r.rule().text for r in rule_rows(dialog)] == ["J"]
+        dialog._list.insertItem(0, dialog._list.takeItem(1))
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(SwitchesDialog, "exec", fill)
+    app.click("Перемикачі шарів")
+    named = LayerSwitch("hero", (NameRule(NameMatch.START, "hero"),))
+    assert app.workspace.project.switches == (named, suffix_switch("Куртки", "J"))
+
+    def delete_first(dialog):
+        dialog._list.setCurrentRow(0)
+        dialog._delete()
+        assert dialog.current == suffix_switch("Куртки", "J")
+        rule_rows(dialog)[0].removed.emit()
+        assert dialog.current.rules == () and len(rule_rows(dialog)) == 1
+        dialog._delete()
+        assert not dialog._details.isEnabled()
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(SwitchesDialog, "exec", delete_first)
+    app.click("Змінити…")
+    assert app.workspace.project.switches == ()
+
+
+def test_switches_preview_tints_their_layers(app, monkeypatch):
+    app.add_ready_animation()  # синій hero_J повністю закриває червоний hero_B
+    app.workspace.set_switches([suffix_switch("Куртки", "J")])
+    app.workspace.flip_switch(app.workspace.project.switches[0])
+
+    def look(dialog):
+        player = drawn_in(dialog)
+        pixel = player.frames[0].toImage().pixelColor(0, 0)
+        assert pixel.red() > 100 and pixel.blue() > 60  # підфарбований, хоч зараз і прихований
+        assert player.outlines[0].areas == ()
+
+        dialog._layers.setCurrentItem(dialog._rows[1][0])
+        before = player.frames
+        wait_until(lambda: player.frames is not before)
+        assert player.outlines[0].areas
+
+        preview = dialog.findChild(DialogPreview)
+        before = player.frames
+        preview.option.setChecked(True)  # як буде без них
+        wait_until(lambda: player.frames is not before)
+        assert player.frames[0].toImage().pixelColor(0, 0).name() == "#ff0000"
+        dialog.reject()
+        assert player.frames == [] and not player._playback.isActive()
+        return 0
+
+    monkeypatch.setattr(SwitchesDialog, "exec", look)
+    app.click("Змінити…")
+    assert app.workspace.undo_label == "Видимість «Куртки»"  # прев'ю нічого не змінює
+
+
+def test_layer_and_object_dialogs_show_the_result(app, game, monkeypatch):
+    app.add_ready_animation()
+    before = app.workspace.project
+
+    def change_opacity(dialog):
+        player = drawn_in(dialog)
+        assert player.outlines[0].areas
+        assert player.frames[0].toImage().pixelColor(0, 0).name() == "#0000ff"
+        old = player.frames
+        dialog._form._fields["opacity"].show(0)
+        wait_until(lambda: player.frames is not old)
+        assert player.frames[0].toImage().pixelColor(0, 0).name() == "#ff0000"
+        dialog.reject()
+        return 0
+
+    monkeypatch.setattr(LayerDialog, "exec", change_opacity)
+    app.tree.settings_requested.emit(NodePath(0, 1))
+
+    game("mob_A", 6, color=(0, 128, 0, 255))
+    app.find_layers()
+    before = app.workspace.project
+
+    def add_object(dialog):
+        player, note = drawn_in(dialog), dialog.findChild(DialogPreview)._note
+        assert len(player.frames) == 4 and "Шарів в об'єкті: 0" in note.text()
+        dialog._pattern.setText("nothing")
+        wait_until(lambda: "нічого не знайдено" in note.text())
+        old = player.frames
+        dialog._pattern.setText("mob")
+        wait_until(lambda: player.frames is not old and len(player.frames) == 6)
+        assert "нових: 1" in note.text()
+        assert player.frames[0].toImage().pixelColor(0, 0).red() > 100  # новий підфарбовано
+        dialog.reject()
+        return 0
+
+    monkeypatch.setattr(SpriteObjectDialog, "exec", add_object)
+    app.click("Додати", within=LayersPanel)
+    assert app.workspace.project == before
+
+
+def test_style_dialog_shows_the_corrected_animation(app, monkeypatch):
+    app.add_ready_animation()
+    style = Style("s", "Тіні", {"opacity": 100})
+    app.workspace.set_style(style)
+    app.workspace.apply_style([NodePath(0, 1)], "s")
+
+    def change(dialog):
+        player, note = drawn_in(dialog), dialog.findChild(DialogPreview)._note
+        assert "Вигляд після виправлення" in note.text()
+        old = player.frames
+        dialog._form._fields["opacity"].show(0)
+        wait_until(lambda: player.frames is not old)
+        assert player.frames[0].toImage().pixelColor(0, 0).name() == "#ff0000"
+        dialog.reject()
+        return 0
+
+    monkeypatch.setattr(StyleDialog, "exec", change)
+    dialog = StylesDialog(app.window, app.workspace, PreviewService(app.runner, ImageCache()))
+    dialog._edit()
+    notes = []
+
+    def read_note(dialog):
+        notes.append(dialog.findChild(DialogPreview)._note.text())
+        return 0
+
+    monkeypatch.setattr(StyleDialog, "exec", read_note)
+    dialog._add()
+    assert "ще нічого не пов'язано" in notes[0]
 
 
 def test_switching_animations_restores_each_ones_settings(app):
@@ -491,10 +837,10 @@ def shown_size(app):
 def test_minimal_size_is_shown_exported_and_remembered(app, game):
     game("hero_canvas", 4, size=(60, 100), color=(0, 0, 0, 0))
     app.add_ready_animation()
-    wait_until(lambda: any(app.preview._frames))
+    wait_until(lambda: any(app.player.frames))
 
     def shown():
-        return {(f.width(), f.height()) for f in app.preview._frames if f}
+        return {(f.width(), f.height()) for f in app.player.frames if f}
 
     assert shown() == {(60, 100)}
     assert shown_size(app) == "60×100"
@@ -519,7 +865,7 @@ def test_minimal_size_is_shown_exported_and_remembered(app, game):
 def test_export_scale_is_typed_shown_and_remembered(app):
     app.add_ready_animation()
     app.workspace.update_animation(single_frame=True)  # без програвання розмір теж оновлюється
-    wait_until(lambda: any(app.preview._frames))
+    wait_until(lambda: any(app.player.frames))
     assert shown_size(app) == "8×8"
     app.click("Зібрати ПОТОЧНУ")
     assert exported(app) == ["hero_frame0.webp"]
@@ -653,7 +999,7 @@ def test_changed_rules_apply_to_files_preview_and_similar_versions(app, game, mo
     app.add_ready_animation("bat", "bat-fly")
     assert app.layers() == [["bat-fly"]]
     assert workspace.animation.frames_count == 2
-    wait_until(lambda: len(app.preview._frames) == 2 and all(app.preview._frames))
+    wait_until(lambda: len(app.player.frames) == 2 and all(app.player.frames))
 
     workspace.add_version("Четверта", str(game.root))
     assert workspace.version.naming == FileNaming("_-", first_frame=1)
@@ -1776,7 +2122,7 @@ def test_found_layers_get_style_by_suffix(app, game):
 
 @pytest.fixture
 def styles_dialog(app, monkeypatch):
-    dialog = StylesDialog(app.window, app.workspace)
+    dialog = StylesDialog(app.window, app.workspace, PreviewService(app.runner, ImageCache()))
 
     def set_answer(**changes):
         def fill(asked):
@@ -1887,7 +2233,7 @@ def backgrounds(app):
 
 def shown_color(app, x, y):
     """Колір точки першого кадру прев'ю; порожній рядок – кадру ще немає."""
-    frames = app.preview._frames
+    frames = app.player.frames
     return frames[0].toImage().pixelColor(x, y).name() if frames and frames[0] else ""
 
 
@@ -1908,7 +2254,7 @@ def test_background_from_choosing_files_to_export(app, backgrounds, monkeypatch)
     assert app.tree_rows(app.background_tree) == [["Forest/sky_01"], ["Forest/grass_01"]]
     # Спрайт 8×8 зсунуто вниз і вправо; фон 40×30 видно лише за ним, а розмір той самий.
     wait_until(lambda: shown_color(app, 0, 0) == "#0000ff")
-    assert app.preview._frames[0].width() == 8
+    assert app.player.frames[0].width() == 8
     assert (shown_color(app, 0, 7), shown_color(app, 7, 7)) == ("#008000", "#ff0000")
     assert app.tabs.tabText(1).endswith("(є)")
 
@@ -1919,7 +2265,7 @@ def test_background_from_choosing_files_to_export(app, backgrounds, monkeypatch)
         assert image.convert("RGB").getpixel((0, 0)) == (0, 0, 255)
 
     QTest.mouseClick(find_box(app, "Показувати фон"), Qt.MouseButton.LeftButton, pos=QPoint(8, 8))
-    wait_until(lambda: app.preview._frames[0].toImage().pixelColor(0, 0).alpha() == 0)
+    wait_until(lambda: app.player.frames[0].toImage().pixelColor(0, 0).alpha() == 0)
     assert app.tabs.tabText(1).endswith("(вимкнено)")
 
 

@@ -4,10 +4,11 @@ from PIL import Image
 from vivid_animator.core import timeline
 from vivid_animator.core.catalog import SpriteCatalog
 from vivid_animator.core.model import Alignment, Animation, Layer, LayerSettings, SpriteObject
-from vivid_animator.core.rendering import Cancelled, ImageCache, render_frames
-from vivid_animator.core.timeline import RenderLayer, parse_frame_range, source_file
+from vivid_animator.core.rendering import Cancelled, Highlight, ImageCache, render_frames
+from vivid_animator.core.timeline import RenderLayer, coverage, parse_frame_range, source_file
 
 RED, BLUE, EMPTY = (255, 0, 0, 255), (0, 0, 255, 255), (0, 0, 0, 0)
+X = Highlight(frozenset({"x"}), "x")
 
 
 def render(game, layers, frames=(0,), **options):
@@ -45,6 +46,36 @@ def test_source_frames(game, settings, expected):
     catalog = SpriteCatalog.scan(game.root)
     files = [source_file(layer("x", **settings), frame, catalog) for frame in range(6)]
     assert [f and int(f.stem[-2:]) for f in files] == expected
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected", "missing", "ends_early"),
+    [
+        ({}, range(6), (3, 4, 5), True),
+        # Сховане чи продовжене налаштуваннями – не нестача.
+        ({"freeze_last": True}, range(6), (), False),
+        ({"end_frame": 3}, range(3), (), False),
+        ({"frame_range": "1-2"}, range(2), (), False),
+        ({"start_frame": 3}, range(3, 6), (), False),
+        ({"start_frame": 2}, range(2, 6), (5,), True),
+        ({"frame_range": "2-9"}, range(6), (1, 2, 3, 4, 5), True),
+        ({"frame_range": "7-9"}, range(3), (0, 1, 2), False),  # шару не видно зовсім
+    ],
+)
+def test_coverage_counts_only_unintended_gaps(game, settings, expected, missing, ends_early):
+    game("x", 3)
+    found = coverage(layer("x", **settings), 6, SpriteCatalog.scan(game.root))
+    assert (found.expected, found.missing) == (tuple(expected), missing)
+    assert found.ends_early == ends_early
+
+
+def test_coverage_finds_gaps_inside_and_at_the_beginning(game):
+    game("x", [1, 3])
+    catalog = SpriteCatalog.scan(game.root)
+    found = coverage(layer("x"), 4, catalog)
+    assert found.missing == (0, 2) and not found.ends_early
+    assert coverage(layer("x", freeze_last=True), 4, catalog).missing == (0,)
+    assert coverage(layer("lost"), 2, catalog).missing == (0, 1)
 
 
 def test_only_enabled_layers_of_enabled_objects_are_drawn():
@@ -115,8 +146,31 @@ def test_opacity_mirror_and_highlight(game):
 
     (image,) = render(game, [layer("x", opacity=50, mirrored=True)])
     assert [image.getpixel((x, 0)) for x in (0, 1)] == [EMPTY, (0, 0, 255, 127)]
-    (image,) = render(game, [layer("x")], highlight_key="x")
+    (image,) = render(game, [layer("x")], highlight=X)
     assert image.getpixel((0, 0))[0] > 100
+
+
+def test_outlined_area_ignores_empty_edges_and_opacity(game):
+    game("x", 1, size=(10, 10), color=EMPTY)
+    path = next(game.root.iterdir())
+    source = Image.new("RGBA", (10, 10), EMPTY)
+    source.putpixel((2, 7), BLUE)
+    source.save(path)
+
+    def areas(**settings):
+        found = []
+        render(
+            game,
+            [layer("x", **settings)],
+            highlight=X,
+            on_outlined=lambda index, area: found.append((index, area)),
+        )
+        return found
+
+    assert areas() == [(0, (2, 7, 3, 8))]
+    assert areas(opacity=0) == [(0, (2, 7, 3, 8))]
+    # Межі можуть виходити за полотно.
+    assert areas(mirrored=True, offset_x=5) == [(0, (12, 7, 13, 8))]
 
 
 def test_empty_frame_is_none(game):

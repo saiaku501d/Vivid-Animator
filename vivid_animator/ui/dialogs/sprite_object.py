@@ -5,23 +5,26 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFormLayout,
     QLineEdit,
     QMessageBox,
-    QVBoxLayout,
     QWidget,
 )
 
 from ...core.model import SpriteObject, Style
+from ..dialog_preview import main_column
 from ..helpers import dialog_buttons
 from .settings_form import SettingsForm
 from .style_picker import StylePicker
 
 
 class SpriteObjectDialog(QDialog):
+    changed = pyqtSignal()
+
     def __init__(
         self,
         parent: QWidget,
@@ -63,11 +66,19 @@ class SpriteObjectDialog(QDialog):
             "Без стилю об'єкт отримує типові значення, крім змінених вручну.",
         )
 
-        layout = QVBoxLayout(self)
+        layout = main_column(self)
         layout.addLayout(form)
         layout.addWidget(self._style)
         layout.addWidget(self._settings)
+        layout.addStretch()
         layout.addWidget(dialog_buttons(self))
+        for signal in (
+            self._pattern.textChanged,
+            self._exclusions.textChanged,
+            self._duplicates.toggled,
+            self._settings.changed,
+        ):
+            signal.connect(lambda *_: self.changed.emit())
 
     def result_object(self) -> SpriteObject:
         """Об'єкт з новими налаштуваннями; шари й колір лишаються попередніми."""

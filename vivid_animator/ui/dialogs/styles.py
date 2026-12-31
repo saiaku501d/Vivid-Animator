@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
 from PyQt6.QtCore import QSignalBlocker, Qt
@@ -20,10 +20,20 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...core.edits import new_id
-from ...core.model import Style
-from ...core.styles import NodeRef, StyledNode, layers_to_link, styled_nodes
+from ...core.edits import NodePath, new_id
+from ...core.model import Layer, SpriteObject, Style
+from ...core.rendering import Highlight
+from ...core.styles import (
+    NodeRef,
+    StyledNode,
+    layers_to_link,
+    linked_nodes,
+    styled_nodes,
+    with_changed_style,
+)
+from ...services.preview import PreviewService
 from ...services.workspace import Workspace
+from ..dialog_preview import DialogPreview, attach_preview
 from ..helpers import confirm, make_button, showing_edit_errors
 from ..setting_text import describe_deviations, describe_settings, node_title
 from .style import StyleDialog
@@ -34,8 +44,9 @@ _CHECKED, _UNCHECKED = Qt.CheckState.Checked, Qt.CheckState.Unchecked
 class StylesDialog(QDialog):
     """Кожна дія застосовується одразу і є окремим кроком Ctrl+Z."""
 
-    def __init__(self, parent: QWidget, workspace: Workspace):
+    def __init__(self, parent: QWidget, workspace: Workspace, preview: PreviewService):
         super().__init__(parent)
+        self._preview = preview
         self.setWindowTitle("Стилі")
         self.resize(900, 640)
         self._workspace = workspace
@@ -211,6 +222,8 @@ class StylesDialog(QDialog):
     def _ask(self, style: Style) -> None:
         others = [s.name for s in self._workspace.project.styles if s.id != style.id]
         dialog = StyleDialog(self, style, taken=others)
+        if self._workspace.animation is not None:
+            self._attach_preview(dialog)
         if not dialog.exec():
             return
         self._marked |= {
@@ -220,6 +233,37 @@ class StylesDialog(QDialog):
         }
         with self._editing(select=style.id):
             self._workspace.set_style(dialog.result_style())
+
+    def _attach_preview(self, dialog: StyleDialog) -> None:
+        """Вибрана анімація такою, якою стане після виправлення за стилем."""
+        workspace = self._workspace
+        project, animation_id = workspace.project, workspace.animation_id
+        preview = DialogPreview(workspace, self._preview, "🔍 Підфарбувати пов'язане зі стилем")
+
+        def show() -> None:
+            style = dialog.result_style()
+            refs = linked_nodes(project, style, animation_id)
+            in_background = all(ref.background for ref in refs)
+            keys = {
+                layer.key.lower()
+                for ref in refs
+                if ref.background == in_background
+                for layer in _layers_of(workspace.animation.objects_of(in_background), ref.path)
+            }
+            note = f"Анімація «{project.full_name(workspace.animation)}». "
+            note += (
+                "Вигляд після виправлення за стилем."
+                if refs
+                else "Зі стилем у ній ще нічого не пов'язано."
+            )
+            tinted = frozenset(keys) if preview.option.isChecked() else frozenset()
+            preview.show_animation(
+                with_changed_style(project, style, animation_id),
+                Highlight(tinted, background=in_background),
+                note,
+            )
+
+        attach_preview(dialog, preview, show)
 
     def _delete(self) -> None:
         style = self._workspace.project.style(self._selected_id())
@@ -259,6 +303,11 @@ class StylesDialog(QDialog):
 
     def _open_animation(self, row: QTreeWidgetItem) -> None:
         self._workspace.select_animation(row.data(0, Qt.ItemDataRole.UserRole).animation_id)
+
+
+def _layers_of(objects: Sequence[SpriteObject], path: NodePath) -> Sequence[Layer]:
+    layers = objects[path.object].layers
+    return layers if path.layer is None else (layers[path.layer],)
 
 
 def _table(*headers: str) -> QTreeWidget:

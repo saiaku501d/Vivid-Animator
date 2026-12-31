@@ -235,6 +235,29 @@ class SortingRule:
     visible: bool = True
 
 
+class NameMatch(str, Enum):
+    """Як порівнювати назву шару з текстом умови."""
+
+    START = "start"  # назва починається з тексту
+    SUFFIX = "suffix"  # текст – частина назви після розділювача: "J" є в "hero_J2"
+    CONTAINS = "contains"  # текст будь-де в назві
+    WILDCARD = "wildcard"  # шаблон з "*"
+
+
+@dataclass(frozen=True)
+class NameRule:
+    match: NameMatch
+    text: str
+
+
+@dataclass(frozen=True)
+class LayerSwitch:
+    """Шари, видимість яких перемикають однією дією, напр. увесь верхній одяг."""
+
+    name: str
+    rules: tuple[NameRule, ...]  # досить, щоб назва шару відповідала одній з умов
+
+
 @dataclass(frozen=True)
 class TagGroup:
     """Папка теґів. Без назви – теґи поза папками: така група завжди одна й остання."""
@@ -256,6 +279,7 @@ class Project:
     naming_rules: Mapping[str, str] = field(default_factory=dict)  # підписи до частин назв шарів
     sorting_rules: tuple[SortingRule, ...] = (SortingRule(BASE_RULE),)
     styles: tuple[Style, ...] = ()
+    switches: tuple[LayerSwitch, ...] = ()
 
     @property
     def tags(self) -> tuple[str, ...]:

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,9 +15,22 @@ from PIL import Image
 
 from .catalog import SpriteCatalog
 from .model import FULL_SIZE, Alignment, Animation, Trimming
-from .rendering import FREE_SPACE, READ_ERRORS, Cancelled, ImageCache, Size, prepare, render_frames
+from .rendering import (
+    FREE_SPACE,
+    NO_HIGHLIGHT,
+    READ_ERRORS,
+    Area,
+    Cancelled,
+    Highlight,
+    ImageCache,
+    Size,
+    drawn_area,
+    prepare,
+    render_frames,
+    shifted,
+)
 from .timeline import RenderLayer, background_layers, source_file, visible_layers
-from .trimming import Area, trim_area
+from .trimming import trim_area
 
 
 @dataclass(frozen=True)
@@ -62,30 +76,36 @@ def render_scene(
     frames: Sequence[int],
     cache: ImageCache,
     *,
-    highlight_key: str | None = None,
-    highlight_background: bool = False,
+    highlight: Highlight = NO_HIGHLIGHT,
+    on_outlined: Callable[[int, Area], None] = lambda index, area: None,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_warning: Callable[[str], None] = lambda text: None,
 ) -> list[Image.Image | None]:
     """Малює кадри `frames`. Кадр, на якому нічого не видно, повертається як None.
 
-    Виділяється шар `highlight_key` анімації або, якщо `highlight_background`, її фону.
+    `on_outlined` отримує місце кадру в `frames` і межі шару `highlight.outlined` на
+    готовому кадрі.
     """
+    outlined: list[tuple[int, Area]] = []
     images = render_frames(
         scene.layers,
         frames,
         scene.catalog,
         cache,
         alignment=scene.alignment,
-        highlight_key=None if highlight_background else highlight_key,
+        highlight=NO_HIGHLIGHT if highlight.background else highlight,
+        on_outlined=lambda index, area: outlined.append((index, area)),
         is_cancelled=is_cancelled,
         on_warning=on_warning,
     )
     area = trim_area(images, scene.trimming)
+    left, top = area[:2] if area else (0, 0)
+    for index, found in outlined:
+        on_outlined(index, shifted(found, -left, -top))
     painter = None
     if scene.backdrop is not None:
         painter = _BackdropPainter(scene.backdrop, scene.alignment, cache, on_warning)
-        painter.highlight_key = highlight_key if highlight_background else None
+        painter.highlight = highlight if highlight.background else NO_HIGHLIGHT
         canvas = next((image.size for image in images if image is not None), None)
         canvas = canvas or painter.own_size(frames)
         if canvas is None:
@@ -93,12 +113,16 @@ def render_scene(
         painter.set_area(canvas, area or (0, 0, *canvas))
 
     result = []
-    for frame, image in zip(frames, images, strict=True):
+    for index, (frame, image) in enumerate(zip(frames, images, strict=True)):
         if is_cancelled():
             raise Cancelled
         if image is not None and area is not None:
             image = image.crop(area)
-        backdrop = painter.paint(frame) if painter else None
+        backdrop = None
+        if painter:
+            backdrop, found_areas = painter.paint(frame)
+            for found in found_areas:
+                on_outlined(index, found)
         if image is not None and backdrop is not None:
             image = Image.alpha_composite(backdrop, image)
         result.append(image or backdrop)
@@ -112,7 +136,7 @@ class _BackdropPainter:
     навколо тієї самої точки.
     """
 
-    highlight_key: str | None = None
+    highlight: Highlight = NO_HIGHLIGHT
 
     def __init__(
         self,
@@ -129,7 +153,7 @@ class _BackdropPainter:
         self._canvas: Size = (0, 0)
         self._area: Area = (0, 0, 0, 0)
         # Фон здебільшого однаковий на всіх кадрах.
-        self._painted: dict[tuple, Image.Image | None] = {}
+        self._painted: dict[tuple, tuple[Image.Image | None, list[Area]]] = {}
 
     def set_area(self, canvas: Size, area: Area) -> None:
         self._canvas, self._area = canvas, area
@@ -140,8 +164,11 @@ class _BackdropPainter:
         sizes = [size for path in paths if (size := self._read(self._cache.size, path))]
         return (max(s[0] for s in sizes), max(s[1] for s in sizes)) if sizes else None
 
-    def paint(self, frame: int) -> Image.Image | None:
-        """Спільне зображення: змінювати його не можна. None – на кадрі фону немає."""
+    def paint(self, frame: int) -> tuple[Image.Image | None, list[Area]]:
+        """Зображення (None – на кадрі фону немає) і межі шару `highlight.outlined` на ньому.
+
+        Зображення спільне для кадрів: змінювати його не можна.
+        """
         visible = self._visible(frame)
         if visible not in self._painted:
             self._painted[visible] = self._paint(visible)
@@ -154,20 +181,29 @@ class _BackdropPainter:
         sources = ((layer, source_file(layer, frame, catalog)) for layer in self._backdrop.layers)
         return tuple((layer, path) for layer, path in sources if path is not None)
 
-    def _paint(self, visible: tuple[tuple[RenderLayer, Path], ...]) -> Image.Image | None:
+    def _paint(
+        self, visible: tuple[tuple[RenderLayer, Path], ...]
+    ) -> tuple[Image.Image | None, list[Area]]:
         color = self._backdrop.color
         images = [(layer, self._read(self._cache.load, path)) for layer, path in visible]
         if not color and not any(image for _, image in images):
-            return None
+            return None, []
         left, top, right, bottom = self._area
+        outlined = []
         result = Image.new("RGBA", (right - left, bottom - top), color or (0, 0, 0, 0))
         for layer, image in images:
             if image is not None:
-                highlighted = layer.key == self.highlight_key
-                self._place(result, prepare(image, layer, highlighted=highlighted), layer)
-        return result
+                place = self._place(image, layer)
+                self._draw(
+                    result, prepare(image, layer, tinted=layer.key in self.highlight.tinted), place
+                )
+                is_outlined = layer.key == self.highlight.outlined
+                if is_outlined and (drawn := drawn_area(image, layer)):
+                    outlined.append(_scaled_area(drawn, image.size, place))
+        return result, outlined
 
-    def _place(self, result: Image.Image, image: Image.Image, layer: RenderLayer) -> None:
+    def _place(self, image: Image.Image, layer: RenderLayer) -> Area:
+        """Де на готовому кадрі має бути все зображення шару."""
         scale = self._backdrop.scale / 100
         offsets = layer.settings.offset_x, layer.settings.offset_y
         size, position = [], []
@@ -177,9 +213,14 @@ class _BackdropPainter:
             shift = round(offsets[axis] * scale) + self._backdrop.offset[axis]
             size.append(side)
             position.append(aligned + shift - self._area[axis])
-
-        # Збільшується лише видима частина: фон у повному розмірі міг би не вміститися в пам'ять.
         (width, height), (x, y) = size, position
+        return x, y, x + width, y + height
+
+    @staticmethod
+    def _draw(result: Image.Image, image: Image.Image, place: Area) -> None:
+        # Збільшується лише видима частина: фон у повному розмірі міг би не вміститися в пам'ять.
+        x, y = place[:2]
+        width, height = place[2] - x, place[3] - y
         box = (max(0, -x), max(0, -y), min(width, result.width - x), min(height, result.height - y))
         if box[0] >= box[2] or box[1] >= box[3]:
             return
@@ -203,3 +244,14 @@ class _BackdropPainter:
                 self._broken.add(path)
                 self._on_warning(f"⚠️ Не вдалося прочитати {path.name}: {error}")
             return None
+
+
+def _scaled_area(area: Area, size: Size, place: Area) -> Area:
+    """Межі `area` зображення розміром `size`, коли його вписано в `place`."""
+    ratio_x, ratio_y = (place[2] - place[0]) / size[0], (place[3] - place[1]) / size[1]
+    return (
+        place[0] + math.floor(area[0] * ratio_x),
+        place[1] + math.floor(area[1] * ratio_y),
+        place[0] + math.ceil(area[2] * ratio_x),
+        place[1] + math.ceil(area[3] * ratio_y),
+    )

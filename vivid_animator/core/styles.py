@@ -14,6 +14,7 @@ from .edits import EditError, NodePath, Objects, required_name, update_node
 from .model import (
     DEFAULT_NAMING,
     SETTING_NAMES,
+    Animation,
     FileNaming,
     Layer,
     LayerSettings,
@@ -151,6 +152,18 @@ def link_nodes(project: Project, refs: Iterable[NodeRef], style_id: str | None) 
 def restore_styles(project: Project, refs: Iterable[NodeRef]) -> Project:
     """Повертає об'єктам і шарам значення їхніх стилів."""
     return _update_nodes(project, refs, lambda node: with_style(node, project.style(node.style_id)))
+
+
+def linked_nodes(project: Project, style: Style, animation_id: str) -> list[NodeRef]:
+    """Об'єкти й шари анімації, пов'язані зі стилем."""
+    known = replace(project, styles=(style,))
+    return [styled.ref for styled in styled_nodes(known, [animation_id])]
+
+
+def with_changed_style(project: Project, style: Style, animation_id: str) -> Animation:
+    """Анімація, у якій усе пов'язане зі стилем уже відповідає його новим значенням."""
+    refs = linked_nodes(project, style, animation_id)
+    return restore_styles(replace(project, styles=(style,)), refs).animations[animation_id]
 
 
 def apply_style(

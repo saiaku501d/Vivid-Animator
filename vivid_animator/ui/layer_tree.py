@@ -18,9 +18,11 @@ from ..core.catalog import SpriteCatalog
 from ..core.edits import NodePath
 from ..core.model import Layer, LayerSettings, SpriteObject, Style
 from ..core.styles import deviations
-from ..core.timeline import object_frame_count
+from ..core.timeline import Coverage, RenderLayer, coverage, object_frame_count
 from .drop_tree import DropTree, Where
-from .setting_text import describe_deviations, describe_settings
+from .setting_text import describe_deviations, describe_numbers, describe_settings
+
+_SHORT_LAYER_COLOR = QColor("#1A3E9C")
 
 
 @dataclass(frozen=True)
@@ -62,9 +64,13 @@ class LayerTree(DropTree):
         naming_rules: Mapping[str, str],
         catalog: SpriteCatalog | None,
         styles: tuple[Style, ...] = (),
+        frames_count: int = 0,
     ) -> None:
-        """`owner` – id анімації; за її зміни згорнутість і вибір скидаються."""
-        shown = (owner, objects, naming_rules, catalog, styles)
+        """`owner` – id анімації; за її зміни згорнутість і вибір скидаються.
+
+        `frames_count` – на скільки кадрів має вистачати шарів; 0 – не перевіряти.
+        """
+        shown = (owner, objects, naming_rules, catalog, styles, frames_count)
         if shown == self._shown:
             return
         same_owner = self._shown is not None and self._shown[0] == owner
@@ -81,11 +87,23 @@ class LayerTree(DropTree):
             for obj in objects:
                 count = object_frame_count(obj, catalog) if catalog else None
                 style = styles_by_id.get(obj.style_id)
-                label = object_label(obj, count, style, background=self._is_background)
+                short = _short_layers(obj, frames_count, catalog) if catalog else {}
+                label = object_label(
+                    obj, count, style, short=len(short), background=self._is_background
+                )
                 item = _object_item(obj, label)
-                for layer in obj.layers:
-                    label = layer_label(layer, obj, naming_rules, styles_by_id.get(layer.style_id))
-                    item.addChild(_checkable_item(label, layer.color, layer.enabled))
+                for index, layer in enumerate(obj.layers):
+                    label = layer_label(
+                        layer,
+                        obj,
+                        naming_rules,
+                        styles_by_id.get(layer.style_id),
+                        short.get(index),
+                    )
+                    row = _checkable_item(label, layer.color, layer.enabled)
+                    if index in short:
+                        _mark_as_short(row, short[index])
+                    item.addChild(row)
                 self.addTopLevelItem(item)
                 item.setExpanded(not any(obj is c or obj.name == c.name for c in collapsed))
             if selected is not None:
@@ -96,6 +114,13 @@ class LayerTree(DropTree):
     def selected_path(self) -> NodePath | None:
         items = self.selectedItems()
         return self._path(items[0]) if items else None
+
+    def selected_layer(self) -> Layer | None:
+        """Вибраний шар із тих, що показано: проєкт міг уже змінитися."""
+        path = self.selected_path()
+        if path is None or path.layer is None:
+            return None
+        return _node(self._objects, path)
 
     def _collapsed_objects(self) -> list[SpriteObject]:
         return [
@@ -272,10 +297,47 @@ def _node(objects: Sequence[SpriteObject], path: NodePath) -> SpriteObject | Lay
     return obj if path.layer is None else obj.layers[path.layer]
 
 
+def _short_layers(
+    obj: SpriteObject, frames_count: int, catalog: SpriteCatalog
+) -> dict[int, Coverage]:
+    """Шари об'єкта, яким бракує файлів на всю анімацію, за їхніми номерами."""
+    found = {}
+    for index, layer in enumerate(obj.layers):
+        ready = RenderLayer(layer.key, layer.effective_settings(obj.settings))
+        layer_coverage = coverage(ready, frames_count, catalog)
+        if layer_coverage.missing:
+            found[index] = layer_coverage
+    return found
+
+
+def _mark_as_short(item: QTreeWidgetItem, layer_coverage: Coverage) -> None:
+    """Помітно, але спокійно: коротший шар буває і задумом, а не помилкою."""
+    font = item.font(0)
+    font.setItalic(True)
+    item.setFont(0, font)
+    item.setForeground(0, QBrush(_SHORT_LAYER_COLOR))
+    missing = layer_coverage.missing
+    hint = (
+        f"{item.toolTip(0)}\n\nШару немає на кадрах: {describe_numbers(missing, most=10)}.\n"
+        "Можливо, він потрапив сюди помилково, а можливо, так і задумано."
+    )
+    if layer_coverage.ends_early:
+        hint += (
+            f"\nЯкщо задумано, позначку прибере налаштування шару «Зникає на кадрі: {missing[0]}»"
+            "\nабо «Заморожувати останній кадр»."
+        )
+    item.setToolTip(0, hint)
+
+
 def object_label(
-    obj: SpriteObject, frame_count: int | None, style: Style | None, *, background: bool = False
+    obj: SpriteObject,
+    frame_count: int | None,
+    style: Style | None,
+    *,
+    short: int = 0,
+    background: bool = False,
 ) -> str:
-    """Для фону кількість кадрів не показується: він нерухомий."""
+    """`short` – скільком шарам бракує кадрів. Для фону кадри не показуються: він нерухомий."""
     settings = obj.settings
     parts = [f"📦 {obj.name}"]
     parts += [
@@ -288,7 +350,8 @@ def object_label(
         if shown
     ]
     if not background:
-        parts.append(f"({'…' if frame_count is None else frame_count} кадр.)")
+        shorter = f", коротших шарів: {short}" if short else ""
+        parts.append(f"({'…' if frame_count is None else frame_count} кадр.{shorter})")
     elif frame_count == 0:
         parts.append("(⚠️ немає файлів)")
     if settings.start_frame > 0:
@@ -315,9 +378,17 @@ def _fill_menu(menu: QMenu, entries: Iterable[MenuEntry]) -> None:
 
 
 def layer_label(
-    layer: Layer, owner: SpriteObject, naming_rules: Mapping[str, str], style: Style | None
+    layer: Layer,
+    owner: SpriteObject,
+    naming_rules: Mapping[str, str],
+    style: Style | None,
+    short: Coverage | None = None,
 ) -> str:
+    """`short` – якщо шару бракує файлів на всю анімацію."""
     text = layer.name
+    if short:
+        expected = len(short.expected)
+        text += f"   🎞️ {expected - len(short.missing)} з {expected} кадр."
     labels = [label for part, label in naming_rules.items() if part in layer.name]
     if labels:
         text += f"   ——  {', '.join(labels)}"

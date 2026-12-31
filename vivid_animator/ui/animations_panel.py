@@ -19,6 +19,7 @@ from ..core.edits import Items
 from ..core.filtering import AnimationFilter
 from ..core.model import Location
 from ..services.export import ExportService
+from ..services.preview import PreviewService
 from ..services.workspace import Workspace
 from .animation_tree import AnimationTree, NodeItem
 from .dialogs.assign_tags import edit_tags
@@ -33,8 +34,9 @@ from .tag_filter import TagFilter
 
 
 class AnimationsPanel(QWidget):
-    def __init__(self, workspace: Workspace, exporter: ExportService):
+    def __init__(self, workspace: Workspace, exporter: ExportService, preview: PreviewService):
         super().__init__()
+        self._preview = preview
         self._workspace = workspace
         self._exporter = exporter
         self._opened: str | None = None  # анімація, відкрита під час останнього оновлення
@@ -364,7 +366,7 @@ class AnimationsPanel(QWidget):
             self._workspace.set_sorting_rules(dialog.rules())
 
     def _edit_styles(self) -> None:
-        StylesDialog(self, self._workspace).exec()
+        StylesDialog(self, self._workspace, self._preview).exec()
 
     # --- Експорт ---
 
